@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { ArrowDownUp, Download, RefreshCw, RotateCcw, Search } from 'lucide-react';
+import { ArrowDownUp, Download, FileDown, RefreshCw, RotateCcw, Search } from 'lucide-react';
 import { apiRequest } from '../../lib/api';
 import { formatCurrency, formatDate } from '../../lib/format';
+import { exportTableToPdf } from '../../lib/pdfExport';
 import type {
   AccountingAccount,
   GeneralLedgerEntryRow,
@@ -122,6 +123,116 @@ export function FinanceGeneralLedgerReport({
     } finally {
       setExporting(false);
     }
+  }
+
+  function handleExportPdf() {
+    const today = new Date().toISOString().slice(0, 10);
+    const meta = [
+      { label: 'Date Range', value: `${dateFrom || 'Inception'} to ${dateTo || 'Current'}` },
+      { label: 'Account Type', value: accountType === 'all' ? 'All Classes' : accountType.toUpperCase() },
+      { label: 'Account Filter', value: accountCode === 'all' ? 'All Accounts' : accountCode },
+      { label: 'Entry Status', value: entryStatus === 'all' ? 'All Entries' : entryStatus },
+    ];
+    const kpis = [
+      { label: 'Transactions / Lines', value: `${summary.entryCount} / ${summary.lineCount}` },
+      { label: 'Filtered Debits', value: formatCurrency(summary.totalDebits) },
+      { label: 'Filtered Credits', value: formatCurrency(summary.totalCredits) },
+      {
+        label: 'Net Movement',
+        value: formatCurrency(summary.netMovement),
+        tone: summary.isBalanced ? ('positive' as const) : ('accent' as const),
+      },
+    ];
+
+    if (viewMode === 'accounts') {
+      exportTableToPdf({
+        title: 'General Ledger - Account Rollup',
+        subtitle: 'Filtered GL Account Activity & Balances',
+        moduleLabel: 'Finance & Accounting',
+        filename: `kscat-gl-account-rollup-${today}.pdf`,
+        orientation: 'portrait',
+        metadata: meta,
+        kpis,
+        columns: [
+          { header: 'Code', key: 'code', width: 20 },
+          { header: 'Account Name', key: 'label' },
+          { header: 'Class', format: (r) => String(r.account_class).toUpperCase(), width: 22 },
+          { header: 'Postings', align: 'right', format: (r) => String(r.tx_count) },
+          { header: 'Period Debits', align: 'right', format: (r) => formatCurrency(Number(r.period_debits)) },
+          { header: 'Period Credits', align: 'right', format: (r) => formatCurrency(Number(r.period_credits)) },
+          { header: 'Current Balance', align: 'right', format: (r) => formatCurrency(Number(r.current_balance)) },
+        ],
+        rows: accountSummary,
+        footerRow: [
+          'Totals',
+          `${accountSummary.length} Accounts`,
+          '',
+          '',
+          formatCurrency(summary.totalDebits),
+          formatCurrency(summary.totalCredits),
+          formatCurrency(summary.netMovement),
+        ],
+      });
+    } else if (viewMode === 'entries') {
+      exportTableToPdf({
+        title: 'General Ledger - Journal Entries',
+        subtitle: 'Double-Entry Journal Register',
+        moduleLabel: 'Finance & Accounting',
+        filename: `kscat-gl-journal-entries-${today}.pdf`,
+        orientation: 'landscape',
+        metadata: meta,
+        kpis,
+        columns: [
+          { header: 'Ref', key: 'ref', width: 24 },
+          { header: 'Date', format: (e: GeneralLedgerEntryRow) => formatDate(e.entry_date), width: 24 },
+          { header: 'Journal', key: 'journal_code', width: 16 },
+          { header: 'Description', key: 'description' },
+          { header: 'DR Account', format: (e: GeneralLedgerEntryRow) => `${e.debit_account_code} ${e.debit_account_label}` },
+          { header: 'CR Account', format: (e: GeneralLedgerEntryRow) => `${e.credit_account_code} ${e.credit_account_label}` },
+          { header: 'Amount', align: 'right', format: (e: GeneralLedgerEntryRow) => formatCurrency(e.amount) },
+        ],
+        rows: entries,
+        footerRow: [
+          'Totals',
+          '',
+          '',
+          `${entries.length} Journal Entries`,
+          '',
+          '',
+          formatCurrency(entries.reduce((s, e) => s + (e.amount || 0), 0)),
+        ],
+      });
+    } else {
+      exportTableToPdf({
+        title: 'General Ledger - Posting Lines',
+        subtitle: 'Detailed Debit & Credit Ledger Lines',
+        moduleLabel: 'Finance & Accounting',
+        filename: `kscat-general-ledger-lines-${today}.pdf`,
+        orientation: 'landscape',
+        metadata: meta,
+        kpis,
+        columns: [
+          { header: 'Date', format: (l) => formatDate(String(l.entry_date)), width: 22 },
+          { header: 'Entry Ref', key: 'entry_ref', width: 24 },
+          { header: 'Account', format: (l) => `${l.account_code} - ${l.account_label}` },
+          { header: 'Description', key: 'description' },
+          { header: 'Source', format: (l) => String(l.source_ref || '-') },
+          { header: 'Debit', align: 'right', format: (l) => (Number(l.debit) > 0 ? formatCurrency(Number(l.debit)) : '-') },
+          { header: 'Credit', align: 'right', format: (l) => (Number(l.credit) > 0 ? formatCurrency(Number(l.credit)) : '-') },
+        ],
+        rows: lines,
+        footerRow: [
+          'Totals',
+          '',
+          `${lines.length} Lines`,
+          '',
+          '',
+          formatCurrency(summary.totalDebits),
+          formatCurrency(summary.totalCredits),
+        ],
+      });
+    }
+    onNotify('General Ledger PDF downloaded.');
   }
 
   async function handleReverseEntry(entry: GeneralLedgerEntryRow) {
@@ -283,10 +394,20 @@ export function FinanceGeneralLedgerReport({
               type="button"
               disabled={exporting || lines.length === 0}
               onClick={handleExportCsv}
-              className="px-3.5 py-1.5 rounded-lg bg-orange-700 hover:bg-orange-800 disabled:opacity-50 text-white text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+              className="px-3 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-zinc-800 inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 disabled:opacity-50"
             >
               <Download className="w-3.5 h-3.5 shrink-0" />
               <span>{exporting ? 'Exporting...' : 'Export CSV'}</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={lines.length === 0}
+              onClick={handleExportPdf}
+              className="px-3.5 py-1.5 rounded-lg bg-orange-700 hover:bg-orange-800 disabled:opacity-50 text-white text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+            >
+              <FileDown className="w-3.5 h-3.5 shrink-0" />
+              <span>Export PDF</span>
             </button>
           </div>
         </div>

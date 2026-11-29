@@ -4,6 +4,7 @@ import {
   AlertTriangle,
   Download,
   Eye,
+  FileDown,
   Pencil,
   Plus,
   RefreshCw,
@@ -12,6 +13,7 @@ import {
 } from 'lucide-react';
 import { apiRequest } from '../../lib/api';
 import { formatCurrency, formatDate } from '../../lib/format';
+import { exportTableToPdf } from '../../lib/pdfExport';
 import type {
   FiscalBudgetItem,
   FiscalBudgetSpendSource,
@@ -19,6 +21,7 @@ import type {
 } from '../../types/erp';
 import { Modal } from '../Modal';
 import { StatusText } from '../StatusText';
+import { FinanceBudgetVarianceDashboard } from './FinanceBudgetVarianceDashboard';
 import { downloadCsvBlob } from './financeHelpers';
 
 interface FinanceBudgetsTabProps {
@@ -204,6 +207,72 @@ export function FinanceBudgetsTab({
     }
   }
 
+  function handleExportPdf() {
+    if (!payload || !summary) return;
+    const today = new Date().toISOString().slice(0, 10);
+    const periodLabel =
+      fiscalPeriodId === 'all'
+        ? 'All Fiscal Periods'
+        : payload.fiscalPeriods.find((fp) => String(fp.id) === fiscalPeriodId)?.code || fiscalPeriodId;
+
+    exportTableToPdf({
+      title: 'Fiscal Budgets & Variance Analysis',
+      subtitle: 'Planned Allocations vs. Actual Spend & Threshold Alerts',
+      moduleLabel: 'Finance · Budgets',
+      filename: `kscat-budgets-variance-${today}.pdf`,
+      orientation: 'landscape',
+      metadata: [
+        { label: 'Fiscal Period', value: periodLabel },
+        { label: 'Alert Status', value: alertStatus === 'all' ? 'All Statuses' : alertStatus },
+        { label: 'Category', value: categoryFilter === 'all' ? 'All Categories' : categoryFilter },
+        { label: 'Search Filter', value: search.trim() || 'None' },
+      ],
+      kpis: [
+        { label: 'Total Planned', value: formatCurrency(summary.totalPlanned) },
+        {
+          label: 'Actual Spend',
+          value: formatCurrency(summary.totalActual),
+          sublabel: `${summary.overallUtilizationPct.toFixed(1)}% utilized`,
+        },
+        {
+          label: 'Remaining Headroom',
+          value: formatCurrency(summary.totalRemaining),
+          tone: summary.totalRemaining >= 0 ? 'positive' : 'danger',
+        },
+        {
+          label: 'Active Variance Alerts',
+          value: String(summary.alertCount),
+          sublabel: `${summary.overBudgetCount} over · ${summary.warningCount} warning`,
+          tone: summary.overBudgetCount > 0 ? 'danger' : summary.warningCount > 0 ? 'warning' : 'positive',
+        },
+      ],
+      columns: [
+        { header: 'Ref', key: 'ref', width: 22 },
+        { header: 'Budget Line', key: 'name' },
+        { header: 'Period', key: 'period_code', width: 22 },
+        { header: 'Dept / Category', format: (b: FiscalBudgetItem) => `${b.department} · ${b.category}` },
+        { header: 'Planned', align: 'right', format: (b: FiscalBudgetItem) => formatCurrency(b.planned_amount) },
+        { header: 'Actual', align: 'right', format: (b: FiscalBudgetItem) => formatCurrency(b.actual_amount) },
+        { header: 'Variance', align: 'right', format: (b: FiscalBudgetItem) => formatCurrency(b.variance_amount) },
+        { header: 'Util %', align: 'right', format: (b: FiscalBudgetItem) => `${b.utilization_pct.toFixed(1)}%` },
+        { header: 'Status', format: (b: FiscalBudgetItem) => b.alert_status.replace('_', ' ').toUpperCase(), width: 24 },
+      ],
+      rows: payload.budgets,
+      footerRow: [
+        'Totals',
+        `${payload.budgets.length} Budget Lines`,
+        '',
+        '',
+        formatCurrency(summary.totalPlanned),
+        formatCurrency(summary.totalActual),
+        formatCurrency(summary.totalVariance),
+        `${summary.overallUtilizationPct.toFixed(1)}%`,
+        '',
+      ],
+    });
+    onNotify('Budgets & Variance PDF report downloaded.');
+  }
+
   function resetFilters() {
     setFiscalPeriodId('all');
     setAlertStatus('all');
@@ -337,6 +406,20 @@ export function FinanceBudgetsTab({
         </div>
       ) : null}
 
+      {/* Recharts Visual Dashboard: Planned Budget vs. Actual Spend with Variance Alerts */}
+      {!error && (
+        <FinanceBudgetVarianceDashboard
+          budgets={payload?.budgets ?? []}
+          loading={loading}
+          hasFilters={hasFilters}
+          canWrite={canWrite}
+          onInspectBudget={(b) => setInspectedBudget(b)}
+          onFilterCategory={(cat) => setCategoryFilter((prev) => (prev === cat ? 'all' : cat))}
+          onResetFilters={resetFilters}
+          onCreateBudget={openCreateBudget}
+        />
+      )}
+
       {/* Active Variance Alerts Panel */}
       {payload && payload.alerts.length > 0 && (
         <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 overflow-hidden">
@@ -465,6 +548,15 @@ export function FinanceBudgetsTab({
             >
               <Download className="w-3.5 h-3.5" />
               {exporting ? 'Exporting...' : 'Export CSV'}
+            </button>
+            <button
+              type="button"
+              onClick={handleExportPdf}
+              disabled={!payload}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-700 text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-zinc-800 whitespace-nowrap shrink-0 disabled:opacity-50"
+            >
+              <FileDown className="w-3.5 h-3.5" />
+              Export PDF
             </button>
             {canWrite && (
               <button

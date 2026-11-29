@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   Download,
   Eye,
+  FileDown,
   FileText,
   RefreshCw,
   Scale,
@@ -11,6 +12,7 @@ import {
 } from 'lucide-react';
 import { apiRequest } from '../../lib/api';
 import { formatDate } from '../../lib/format';
+import { exportTableToPdf } from '../../lib/pdfExport';
 import type {
   TaxComplianceDocumentRow,
   TaxCompliancePayload,
@@ -133,6 +135,80 @@ export function FinanceTaxComplianceTab({ onNotify }: FinanceTaxComplianceTabPro
     } finally {
       setExporting(false);
     }
+  }
+
+  function handleExportPdf() {
+    if (!payload || !summary) return;
+    const today = new Date().toISOString().slice(0, 10);
+    const meta = [
+      { label: 'Fiscal Period', value: fiscalPeriod === 'all' ? 'All Periods' : fiscalPeriod },
+      { label: 'Date Range', value: `${dateFrom || 'All'} to ${dateTo || 'Current'}` },
+      { label: 'Source Scope', value: sourceFilter === 'all' ? 'Invoices & POs' : sourceFilter },
+      { label: 'Drafts Included', value: includeDrafts ? 'Yes' : 'Validated / Active Only' },
+    ];
+    const kpis = [
+      { label: 'Output VAT Collected', value: formatMoneyWithCode(summary.netOutputVat, baseCcy) },
+      { label: 'Recognized Input VAT', value: formatMoneyWithCode(summary.recognizedInputVat, baseCcy), tone: 'positive' as const },
+      {
+        label: 'Net Statutory Payable',
+        value: formatMoneyWithCode(summary.netStatutoryPayable, baseCcy),
+        sublabel: `Projected w/ POs: ${formatMoneyWithCode(summary.projectedNetLiability, baseCcy)}`,
+        tone: summary.netStatutoryPayable >= 0 ? ('accent' as const) : ('positive' as const),
+      },
+      {
+        label: 'GL 2200 Reconciliation',
+        value: formatMoneyWithCode(summary.glVatPayableBalance, baseCcy),
+        sublabel: glReconciled ? 'Reconciled' : `Variance: ${formatMoneyWithCode(summary.glVariance, baseCcy)}`,
+      },
+    ];
+
+    exportTableToPdf({
+      title: 'VAT & Sales Tax Compliance Report',
+      subtitle: 'Statutory Output Liability, Input Tax Credits & Tax Rate Schedule',
+      moduleLabel: 'Finance · Tax Compliance',
+      filename: `kscat-tax-compliance-${today}.pdf`,
+      orientation: 'landscape',
+      metadata: meta,
+      kpis,
+      sections: [
+        {
+          title: 'Tax Rate Breakdown Summary',
+          columns: [
+            { header: 'Rate', format: (r) => `${r.rate}%`, width: 20 },
+            { header: 'Output Base', align: 'right', format: (r) => formatMoneyWithCode(Number(r.sales_base_usd), baseCcy) },
+            { header: 'Output Tax', align: 'right', format: (r) => formatMoneyWithCode(Number(r.output_vat_usd), baseCcy) },
+            { header: 'Input Base', align: 'right', format: (r) => formatMoneyWithCode(Number(r.purchases_base_usd), baseCcy) },
+            { header: 'Recognized Input', align: 'right', format: (r) => formatMoneyWithCode(Number(r.recognized_input_vat_usd), baseCcy) },
+            { header: 'Pending PO Tax', align: 'right', format: (r) => formatMoneyWithCode(Number(r.pending_po_input_vat_usd), baseCcy) },
+            { header: 'Net Tax Payable', align: 'right', format: (r) => formatMoneyWithCode(Number(r.net_vat_usd), baseCcy) },
+          ],
+          rows: payload.rateBreakdown,
+        },
+        {
+          title: `Taxable Document Schedule (${payload.documents.length})`,
+          columns: [
+            { header: 'Ref', key: 'ref', width: 24 },
+            { header: 'Type', format: (d: TaxComplianceDocumentRow) => d.doc_type_label || d.source.toUpperCase(), width: 26 },
+            { header: 'Date', format: (d: TaxComplianceDocumentRow) => formatDate(d.doc_date), width: 22 },
+            { header: 'Counterparty', key: 'party_name' },
+            { header: 'Bucket', format: (d: TaxComplianceDocumentRow) => bucketDisplayLabel(d.vat_bucket).label },
+            { header: 'Taxable Base', align: 'right', format: (d: TaxComplianceDocumentRow) => formatMoneyWithCode(d.taxable_base_usd, baseCcy) },
+            { header: 'Tax Impact', align: 'right', format: (d: TaxComplianceDocumentRow) => formatMoneyWithCode(d.signed_tax_usd, baseCcy) },
+          ],
+          rows: payload.documents,
+          footerRow: [
+            'Totals',
+            '',
+            '',
+            `${payload.documents.length} Documents`,
+            '',
+            formatMoneyWithCode(summary.taxableSalesBase, baseCcy),
+            formatMoneyWithCode(summary.netStatutoryPayable, baseCcy),
+          ],
+        },
+      ],
+    });
+    onNotify('Tax Compliance PDF report downloaded.');
   }
 
   const summary = payload?.summary;
@@ -335,10 +411,20 @@ export function FinanceTaxComplianceTab({ onNotify }: FinanceTaxComplianceTabPro
               type="button"
               onClick={handleExportCsv}
               disabled={exporting || !payload}
-              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-orange-700 hover:bg-orange-800 text-white text-xs font-medium whitespace-nowrap shrink-0 disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-700 text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-zinc-800 whitespace-nowrap shrink-0 disabled:opacity-50"
             >
               <Download className="w-3.5 h-3.5" />
               {exporting ? 'Exporting...' : 'Export CSV'}
+            </button>
+
+            <button
+              type="button"
+              onClick={handleExportPdf}
+              disabled={!payload}
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-orange-700 hover:bg-orange-800 text-white text-xs font-medium whitespace-nowrap shrink-0 disabled:opacity-50"
+            >
+              <FileDown className="w-3.5 h-3.5" />
+              Export PDF
             </button>
           </div>
         </div>

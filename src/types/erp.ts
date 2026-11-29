@@ -112,6 +112,12 @@ export interface PermissionCatalogItem {
   actions: { key: PermissionAction; label: string }[];
 }
 
+export interface AuditChangeDiff {
+  field: string;
+  before: string | number | boolean | null;
+  after: string | number | boolean | null;
+}
+
 export interface AuditLogEntry {
   id: number;
   user_id: number | null;
@@ -120,6 +126,7 @@ export interface AuditLogEntry {
   module: string;
   entity_ref: string;
   details: string;
+  changes_json?: string;
   ip_address: string;
   severity: 'info' | 'warning' | 'critical';
   created_at: string;
@@ -655,6 +662,14 @@ export interface FixedAssetItem {
   monthly_depreciation: number;
 }
 
+export type RecurringBillingFrequency =
+  | 'weekly'
+  | 'biweekly'
+  | 'monthly'
+  | 'quarterly'
+  | 'semi_annual'
+  | 'annual';
+
 export interface RecurringInvoiceItem {
   id: number;
   ref: string;
@@ -666,14 +681,66 @@ export interface RecurringInvoiceItem {
   project_ref: string | null;
   project_title: string | null;
   title: string;
-  frequency: 'monthly' | 'quarterly' | 'annual';
+  frequency: RecurringBillingFrequency;
+  start_date?: string;
+  end_date?: string;
   next_run_date: string;
+  due_days?: number;
   currency: string;
   lines_json: string;
+  subtotal_ht?: number;
+  tax_total?: number;
   total_ttc: number;
+  auto_schedule?: number;
+  auto_validate?: number;
+  max_occurrences?: number | null;
+  occurrences_count?: number;
   status: 'active' | 'paused' | 'ended';
   last_generated_ref: string;
+  last_run_at?: string;
+  exchange_rate?: number;
+  base_total_ttc?: number;
+  is_due?: boolean;
   notes: string;
+}
+
+export interface RecurringInvoiceRunItem {
+  id: number;
+  recurring_invoice_id: number;
+  recurring_ref: string;
+  template_title?: string | null;
+  party_name?: string | null;
+  invoice_id: number | null;
+  invoice_ref: string;
+  scheduled_date: string;
+  executed_at: string;
+  trigger_mode: 'auto_schedule' | 'manual';
+  invoice_status: string;
+  amount_ttc: number;
+  currency: string;
+  message: string;
+  executed_by: string;
+}
+
+export interface RecurringInvoicesSummary {
+  totalCount: number;
+  activeCount: number;
+  pausedCount: number;
+  endedCount: number;
+  dueNowCount: number;
+  autoScheduledCount: number;
+  autoValidateCount: number;
+  totalGeneratedCount: number;
+  monthlyRecurringRevenueBase: number;
+  annualizedRunRateBase: number;
+}
+
+export interface RecurringInvoicesPayload {
+  templates: RecurringInvoiceItem[];
+  runs: RecurringInvoiceRunItem[];
+  summary: RecurringInvoicesSummary;
+  baseCurrency: CurrencyRateItem;
+  asOfDate: string;
 }
 
 export interface AgingBuckets {
@@ -1196,6 +1263,69 @@ export interface SurveyItem {
   status: 'open' | 'closed';
 }
 
+export type GuestFormFieldType = 'text' | 'date' | 'tel' | 'email' | 'textarea' | 'select';
+
+export interface EventGuestFormField {
+  id: string;
+  key: string;
+  label: string;
+  type: GuestFormFieldType;
+  required: boolean;
+  placeholder?: string;
+  options?: string[];
+  tall?: boolean;
+}
+
+export interface EventGuestForm {
+  id: number;
+  ref: string;
+  slug: string;
+  org_event_id: number | null;
+  org_event_title?: string | null;
+  org_event_ref?: string | null;
+  event_name: string;
+  event_date_display: string;
+  event_start_date: string;
+  event_end_date: string;
+  venue: string;
+  sheet_title: string;
+  company_subtitle: string;
+  show_logo: number;
+  title_color: string;
+  date_color: string;
+  fields_json: string;
+  status: 'active' | 'archived';
+  submission_count?: number;
+  created_by?: string;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface EventGuestSubmission {
+  id: number;
+  ref: string;
+  form_id: number;
+  event_name?: string;
+  event_date_display?: string;
+  submitted_date: string;
+  company_name: string;
+  last_name: string;
+  first_name: string;
+  contact_no: string;
+  email: string;
+  position: string;
+  contact_person: string;
+  interest_notes: string;
+  responses_json: string;
+  lead_status: 'new' | 'contacted' | 'qualified' | 'converted_crm' | 'archived';
+  converted_party_id: number | null;
+  converted_party_ref?: string | null;
+  converted_party_name?: string | null;
+  source: 'staff_entry' | 'public_kiosk';
+  created_by: string;
+  created_at: string;
+}
+
 export interface JobHistoryEntry {
   role: string;
   department: string;
@@ -1252,14 +1382,90 @@ export interface ExpenseReportItem {
   ref: string;
   employee_id: number;
   employee_name: string;
+  employee_email?: string;
+  job_title?: string;
   department: string;
   category: string;
   expense_date: string;
   amount: number;
   tax_amount: number;
+  currency?: string;
+  exchange_rate?: number;
+  base_amount?: number;
+  department_head_email?: string;
+  merchant?: string;
+  receipt_ref?: string;
+  project_id?: number | null;
+  project_ref?: string | null;
+  project_title?: string | null;
   description: string;
   status: 'draft' | 'submitted' | 'approved' | 'paid' | 'rejected';
   approved_by: string;
+  submitted_by_email?: string;
+  submitted_at?: string;
+  reviewed_by?: string;
+  reviewed_at?: string;
+  decision_notes?: string;
+  paid_at?: string;
+  created_at?: string;
+}
+
+export type WorkflowNotificationEvent =
+  | 'expense_submitted'
+  | 'expense_approved'
+  | 'expense_rejected'
+  | 'expense_paid';
+
+export interface WorkflowNotificationItem {
+  id: number;
+  recipient_email: string;
+  recipient_role: string;
+  event_type: WorkflowNotificationEvent;
+  entity_type: string;
+  entity_id: number;
+  entity_ref: string;
+  title: string;
+  message: string;
+  is_read: number;
+  created_by: string;
+  created_at: string;
+}
+
+export interface DepartmentHeadLookup {
+  department: string;
+  headName: string;
+  headEmail: string;
+}
+
+export interface ExpenseApprovalsSummary {
+  totalCount: number;
+  draftCount: number;
+  submittedCount: number;
+  pendingAmountBase: number;
+  approvedUnpaidCount: number;
+  approvedUnpaidBase: number;
+  paidCount: number;
+  paidTotalBase: number;
+  rejectedCount: number;
+  unreadNotificationsCount: number;
+}
+
+export interface ExpenseApprovalsPayload {
+  expenses: ExpenseReportItem[];
+  employees: Array<{
+    id: number;
+    ref: string;
+    full_name: string;
+    email: string;
+    department: string;
+    job_title: string;
+  }>;
+  departmentHeads: DepartmentHeadLookup[];
+  projects: Project[];
+  currencies: CurrencyRateItem[];
+  baseCurrency: CurrencyRateItem;
+  notifications: WorkflowNotificationItem[];
+  summary: ExpenseApprovalsSummary;
 }
 
 export interface JobPosting {

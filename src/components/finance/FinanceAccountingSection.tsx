@@ -3,6 +3,7 @@ import {
   Calculator,
   CheckCircle2,
   Download,
+  FileDown,
   Lock,
   Pencil,
   Plus,
@@ -12,8 +13,11 @@ import {
 } from 'lucide-react';
 import { apiRequest } from '../../lib/api';
 import { formatCurrency, formatDate } from '../../lib/format';
+import { exportTableToPdf } from '../../lib/pdfExport';
 import type {
   AccountingAccount,
+  CurrencyPeriodRateItem,
+  CurrencyRateItem,
   FinancialStatementsPayload,
   FiscalPeriodItem,
   FixedAssetItem,
@@ -22,7 +26,7 @@ import type {
 } from '../../types/erp';
 import { Modal } from '../Modal';
 import { StatusText } from '../StatusText';
-import { downloadCsvBlob } from './financeHelpers';
+import { downloadCsvBlob, formatMoneyWithCode } from './financeHelpers';
 
 interface FinanceAccountingSectionProps {
   accounts: AccountingAccount[];
@@ -31,6 +35,9 @@ interface FinanceAccountingSectionProps {
   fixedAssets: FixedAssetItem[];
   financialStatements: FinancialStatementsPayload;
   projects: Project[];
+  currencies?: CurrencyRateItem[];
+  periodRates?: CurrencyPeriodRateItem[];
+  baseCurrencyCode?: string;
   canWrite: boolean;
   canValidate: boolean;
   canDelete: boolean;
@@ -48,6 +55,9 @@ export function FinanceAccountingSection({
   fixedAssets,
   financialStatements,
   projects,
+  currencies = [],
+  periodRates = [],
+  baseCurrencyCode = 'USD',
   canWrite,
   canValidate,
   canDelete,
@@ -73,6 +83,8 @@ export function FinanceAccountingSection({
   const [jrnDebit, setJrnDebit] = useState(accounts[0]?.code || '6100');
   const [jrnCredit, setJrnCredit] = useState(accounts[1]?.code || '1010');
   const [jrnAmount, setJrnAmount] = useState('500');
+  const [jrnCurrency, setJrnCurrency] = useState(baseCurrencyCode);
+  const [jrnFxRate, setJrnFxRate] = useState('1');
   const [jrnSource, setJrnSource] = useState('');
   const [jrnProjectId, setJrnProjectId] = useState('');
 
@@ -137,14 +149,31 @@ export function FinanceAccountingSection({
     }
   }
 
+  function resolveJrnPeriodRate(code: string, dateStr: string): number {
+    const clean = code.toUpperCase();
+    if (clean === baseCurrencyCode.toUpperCase()) return 1;
+    const match = periodRates.find(
+      (r) =>
+        r.currency_code.toUpperCase() === clean &&
+        r.effective_from <= dateStr &&
+        r.effective_to >= dateStr
+    );
+    if (match && match.exchange_rate > 0) return match.exchange_rate;
+    const spot = currencies.find((c) => c.code.toUpperCase() === clean);
+    return spot && spot.exchange_rate > 0 ? spot.exchange_rate : 1;
+  }
+
   function openCreateJrn() {
+    const today = new Date().toISOString().slice(0, 10);
     setEditingJrn(null);
-    setJrnDate(new Date().toISOString().slice(0, 10));
+    setJrnDate(today);
     setJrnCode('GEN');
     setJrnDesc('');
     setJrnDebit(accounts[0]?.code || '');
     setJrnCredit(accounts[1]?.code || '');
     setJrnAmount('500');
+    setJrnCurrency(baseCurrencyCode);
+    setJrnFxRate('1');
     setJrnSource('');
     setJrnProjectId('');
     setJrnModal(true);
@@ -157,7 +186,9 @@ export function FinanceAccountingSection({
     setJrnDesc(j.description);
     setJrnDebit(j.debit_account_code);
     setJrnCredit(j.credit_account_code);
-    setJrnAmount(String(j.amount));
+    setJrnCurrency((j.currency || baseCurrencyCode).toUpperCase());
+    setJrnFxRate(String(j.exchange_rate && j.exchange_rate > 0 ? j.exchange_rate : 1));
+    setJrnAmount(String(j.original_amount && j.original_amount > 0 ? j.original_amount : j.amount));
     setJrnSource(j.source_ref || '');
     setJrnProjectId(j.project_id ? String(j.project_id) : '');
     setJrnModal(true);
@@ -166,13 +197,18 @@ export function FinanceAccountingSection({
   async function handleSaveJrn(e: FormEvent) {
     e.preventDefault();
     try {
+      const rateVal = Number(jrnFxRate) || 1;
+      const origVal = Number(jrnAmount) || 0;
       const payload = {
         entryDate: jrnDate,
         journalCode: jrnCode,
         description: jrnDesc,
         debitAccountCode: jrnDebit,
         creditAccountCode: jrnCredit,
-        amount: Number(jrnAmount),
+        currency: jrnCurrency,
+        exchangeRate: rateVal,
+        originalAmount: origVal,
+        amount: jrnCurrency.toUpperCase() === baseCurrencyCode.toUpperCase() ? origVal : Math.round((origVal / rateVal) * 100) / 100,
         sourceRef: jrnSource,
         projectId: jrnProjectId ? Number(jrnProjectId) : null,
       };
@@ -208,6 +244,188 @@ export function FinanceAccountingSection({
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Export failed.', 'error');
     }
+  }
+
+  function handleExportStatementsPdf() {
+    const today = new Date().toISOString().slice(0, 10);
+    const pnlRows = [
+      ...profitAndLoss.revenueItems.map((r) => ({
+        section: 'Operating Revenue',
+        code: r.code,
+        label: r.label,
+        amount: formatCurrency(r.amount),
+      })),
+      ...profitAndLoss.expenseItems.map((e) => ({
+        section: 'Operating Expense',
+        code: e.code,
+        label: e.label,
+        amount: formatCurrency(e.amount),
+      })),
+    ];
+
+    const bsRows = [
+      ...balanceSheet.assetItems.map((a) => ({
+        group: 'Asset',
+        code: a.code,
+        label: a.label,
+        amount: formatCurrency(a.amount),
+      })),
+      ...balanceSheet.liabilityItems.map((l) => ({
+        group: 'Liability',
+        code: l.code,
+        label: l.label,
+        amount: formatCurrency(l.amount),
+      })),
+      ...balanceSheet.equityItems.map((eq) => ({
+        group: 'Equity',
+        code: eq.code,
+        label: eq.label,
+        amount: formatCurrency(eq.amount),
+      })),
+      {
+        group: 'Equity',
+        code: 'NET',
+        label: 'Current Period Net Income',
+        amount: formatCurrency(balanceSheet.netIncome),
+      },
+    ];
+
+    exportTableToPdf({
+      title: 'Financial Statements Report',
+      subtitle: 'Income Statement, Balance Sheet & Trial Balance',
+      moduleLabel: 'Finance & Accounting',
+      filename: `kscat-financial-statements-${today}.pdf`,
+      orientation: 'portrait',
+      metadata: [
+        { label: 'Reporting Currency', value: baseCurrencyCode.toUpperCase() },
+        { label: 'As Of Date', value: formatDate(today) },
+        {
+          label: 'Trial Balance Status',
+          value: trialBalance.isBalanced ? 'Balanced (DR = CR)' : 'Out of Balance',
+        },
+        {
+          label: 'Balance Sheet Check',
+          value: balanceSheet.isBalanced ? 'Assets = L + E' : 'Variance Detected',
+        },
+      ],
+      kpis: [
+        { label: 'Total Revenue', value: formatCurrency(profitAndLoss.totalRevenue), tone: 'positive' },
+        { label: 'Total Expenses', value: formatCurrency(profitAndLoss.totalExpenses) },
+        {
+          label: 'Net Income',
+          value: formatCurrency(profitAndLoss.netIncome),
+          sublabel: `${profitAndLoss.netMarginPct.toFixed(1)}% net margin`,
+          tone: profitAndLoss.netIncome >= 0 ? 'positive' : 'danger',
+        },
+        {
+          label: 'Total Assets',
+          value: formatCurrency(balanceSheet.totalAssets),
+          sublabel: `L+E: ${formatCurrency(balanceSheet.totalLiabilitiesAndEquity)}`,
+          tone: 'accent',
+        },
+      ],
+      sections: [
+        {
+          title: '1. Income Statement (Profit & Loss)',
+          subtitle: `Revenue ${formatCurrency(profitAndLoss.totalRevenue)} | Expenses ${formatCurrency(profitAndLoss.totalExpenses)}`,
+          columns: [
+            { header: 'Category', key: 'section' },
+            { header: 'GL Code', key: 'code', width: 22 },
+            { header: 'Account Description', key: 'label' },
+            { header: 'Amount', key: 'amount', align: 'right' },
+          ],
+          rows: pnlRows,
+          footerRow: ['Net Income', '', `${profitAndLoss.netMarginPct.toFixed(1)}% Net Margin`, formatCurrency(profitAndLoss.netIncome)],
+        },
+        {
+          title: '2. Balance Sheet Summary',
+          subtitle: `Total Assets ${formatCurrency(balanceSheet.totalAssets)} | Total Liabilities & Equity ${formatCurrency(balanceSheet.totalLiabilitiesAndEquity)}`,
+          columns: [
+            { header: 'Classification', key: 'group' },
+            { header: 'GL Code', key: 'code', width: 22 },
+            { header: 'Account Description', key: 'label' },
+            { header: 'Balance', key: 'amount', align: 'right' },
+          ],
+          rows: bsRows,
+          footerRow: ['Total Assets vs L+E', '', balanceSheet.isBalanced ? 'Balanced' : 'Variance', formatCurrency(balanceSheet.totalAssets)],
+        },
+        {
+          title: '3. General Ledger Trial Balance',
+          columns: [
+            { header: 'Code', key: 'code', width: 20 },
+            { header: 'Account Name', key: 'label' },
+            {
+              header: 'Class',
+              format: (r: typeof trialBalance.rows[number]) => r.account_class.toUpperCase(),
+              width: 24,
+            },
+            {
+              header: 'Debit',
+              align: 'right',
+              format: (r: typeof trialBalance.rows[number]) => (r.debit > 0 ? formatCurrency(r.debit) : '-'),
+            },
+            {
+              header: 'Credit',
+              align: 'right',
+              format: (r: typeof trialBalance.rows[number]) => (r.credit > 0 ? formatCurrency(r.credit) : '-'),
+            },
+          ],
+          rows: trialBalance.rows,
+          footerRow: [
+            'Totals',
+            `${trialBalance.rows.length} Accounts`,
+            '',
+            formatCurrency(trialBalance.totalDebits),
+            formatCurrency(trialBalance.totalCredits),
+          ],
+        },
+      ],
+    });
+    onNotify('Financial Statements PDF downloaded.');
+  }
+
+  function handleExportLedgerPdf() {
+    const today = new Date().toISOString().slice(0, 10);
+    const totalVolume = journalEntries.reduce((s, j) => s + (j.amount || 0), 0);
+    exportTableToPdf({
+      title: 'Chart of Accounts & Journal Ledger',
+      subtitle: 'General Ledger Accounts and Double-Entry Journal Postings',
+      moduleLabel: 'Finance & Accounting',
+      filename: `kscat-chart-and-journal-${today}.pdf`,
+      orientation: 'portrait',
+      kpis: [
+        { label: 'GL Accounts', value: String(accounts.length) },
+        { label: 'Journal Entries', value: String(journalEntries.length) },
+        { label: 'Journal Volume', value: formatCurrency(totalVolume), tone: 'accent' },
+        { label: 'Base Currency', value: baseCurrencyCode.toUpperCase() },
+      ],
+      sections: [
+        {
+          title: 'Chart of Accounts',
+          columns: [
+            { header: 'Code', key: 'code', width: 20 },
+            { header: 'Account Label', key: 'label' },
+            { header: 'Class', format: (a: AccountingAccount) => a.account_class.toUpperCase(), width: 28 },
+            { header: 'Balance', align: 'right', format: (a: AccountingAccount) => formatCurrency(a.balance) },
+          ],
+          rows: accounts,
+        },
+        {
+          title: 'Double-Entry Journal Ledger',
+          columns: [
+            { header: 'Ref', key: 'ref', width: 24 },
+            { header: 'Date', format: (j: JournalEntry) => formatDate(j.entry_date), width: 24 },
+            { header: 'Code', key: 'journal_code', width: 16 },
+            { header: 'Description', key: 'description' },
+            { header: 'DR -> CR', format: (j: JournalEntry) => `${j.debit_account_code} -> ${j.credit_account_code}`, width: 26 },
+            { header: 'Amount', align: 'right', format: (j: JournalEntry) => formatCurrency(j.amount) },
+          ],
+          rows: journalEntries,
+          footerRow: ['Totals', '', '', `${journalEntries.length} entries`, '', formatCurrency(totalVolume)],
+        },
+      ],
+    });
+    onNotify('Chart of Accounts & Journal PDF downloaded.');
   }
 
   function openCreateFp() {
@@ -363,35 +581,57 @@ export function FinanceAccountingSection({
         </div>
 
         <div className="flex items-center gap-2">
-          {subTab === 'ledger' && canWrite && (
+          {subTab === 'ledger' && (
             <>
               <button
                 type="button"
-                onClick={openCreateGl}
-                className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs font-medium whitespace-nowrap shrink-0"
+                onClick={handleExportLedgerPdf}
+                className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-zinc-800 whitespace-nowrap shrink-0"
               >
-                <Plus className="w-3.5 h-3.5" />
-                <span>Add GL Account</span>
+                <FileDown className="w-3.5 h-3.5" />
+                <span>Export PDF</span>
               </button>
-              <button
-                type="button"
-                onClick={openCreateJrn}
-                className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-orange-700 hover:bg-orange-800 text-white text-xs font-medium whitespace-nowrap shrink-0"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                <span>Post Journal Entry</span>
-              </button>
+              {canWrite && (
+                <>
+                  <button
+                    type="button"
+                    onClick={openCreateGl}
+                    className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs font-medium whitespace-nowrap shrink-0"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Add GL Account</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={openCreateJrn}
+                    className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-orange-700 hover:bg-orange-800 text-white text-xs font-medium whitespace-nowrap shrink-0"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Post Journal Entry</span>
+                  </button>
+                </>
+              )}
             </>
           )}
           {subTab === 'statements' && (
-            <button
-              type="button"
-              onClick={handleExportStatements}
-              className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs font-medium whitespace-nowrap shrink-0"
-            >
-              <Download className="w-3.5 h-3.5" />
-              <span>Export Trial Balance CSV</span>
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={handleExportStatements}
+                className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs font-medium whitespace-nowrap shrink-0"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Export Trial Balance CSV</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleExportStatementsPdf}
+                className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-orange-700 hover:bg-orange-800 text-white text-xs font-medium whitespace-nowrap shrink-0"
+              >
+                <FileDown className="w-3.5 h-3.5" />
+                <span>Export PDF</span>
+              </button>
+            </>
           )}
           {subTab === 'periods' && canWrite && (
             <button
@@ -512,7 +752,16 @@ export function FinanceAccountingSection({
                         <div>DR {j.debit_account_code}</div>
                         <div className="text-zinc-500">CR {j.credit_account_code}</div>
                       </td>
-                      <td className="py-2.5 px-4 font-mono tabular-nums text-right font-semibold">{formatCurrency(j.amount)}</td>
+                      <td className="py-2.5 px-4 font-mono tabular-nums text-right font-semibold">
+                        <div>{formatCurrency(j.amount)}</div>
+                        {j.currency &&
+                          j.currency.toUpperCase() !== baseCurrencyCode.toUpperCase() &&
+                          (j.original_amount ?? 0) > 0 && (
+                            <div className="text-[11px] font-normal text-zinc-500">
+                              {formatMoneyWithCode(j.original_amount || 0, j.currency)} @ {(j.exchange_rate || 1).toFixed(4)}
+                            </div>
+                          )}
+                      </td>
                       <td className="py-2.5 px-4 text-right space-x-2 whitespace-nowrap">
                         {canWrite && !j.is_reversal && (
                           <button
@@ -931,20 +1180,80 @@ export function FinanceAccountingSection({
 
       <Modal open={jrnModal} onClose={() => setJrnModal(false)} title={editingJrn ? `Edit Journal ${editingJrn.ref}` : 'Post Journal Entry'} maxWidthClass="max-w-lg">
         <form onSubmit={handleSaveJrn} className="space-y-3.5">
-          <div className="grid grid-cols-3 gap-3">
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
             <div>
               <label className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1">Entry Date</label>
-              <input type="date" value={jrnDate} onChange={(e) => setJrnDate(e.target.value)} required className="w-full h-9 px-2.5 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950 text-xs" />
+              <input
+                type="date"
+                value={jrnDate}
+                onChange={(e) => {
+                  const nextDate = e.target.value;
+                  setJrnDate(nextDate);
+                  if (jrnCurrency.toUpperCase() !== baseCurrencyCode.toUpperCase()) {
+                    setJrnFxRate(String(resolveJrnPeriodRate(jrnCurrency, nextDate)));
+                  }
+                }}
+                required
+                className="w-full h-9 px-2.5 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950 text-xs"
+              />
             </div>
             <div>
               <label className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1">Journal Code</label>
               <input type="text" value={jrnCode} onChange={(e) => setJrnCode(e.target.value)} required className="w-full h-9 px-3 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950 text-xs font-mono" />
             </div>
             <div>
-              <label className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1">Amount ($)</label>
-              <input type="number" step="0.01" min="0.01" value={jrnAmount} onChange={(e) => setJrnAmount(e.target.value)} required className="w-full h-9 px-3 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950 text-xs font-mono" />
+              <label className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1">Currency</label>
+              <select
+                value={jrnCurrency}
+                onChange={(e) => {
+                  const nextCcy = e.target.value;
+                  setJrnCurrency(nextCcy);
+                  setJrnFxRate(String(resolveJrnPeriodRate(nextCcy, jrnDate)));
+                }}
+                className="w-full h-9 px-2.5 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950 text-xs"
+              >
+                {currencies.length > 0 ? (
+                  currencies.map((c) => (
+                    <option key={c.code} value={c.code}>
+                      {c.code} ({c.symbol})
+                    </option>
+                  ))
+                ) : (
+                  <option value={baseCurrencyCode}>{baseCurrencyCode}</option>
+                )}
+              </select>
             </div>
           </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1">
+                Transaction Amount ({jrnCurrency})
+              </label>
+              <input type="number" step="0.01" min="0.01" value={jrnAmount} onChange={(e) => setJrnAmount(e.target.value)} required className="w-full h-9 px-3 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950 text-xs font-mono" />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1">
+                Period FX Rate (per 1 {baseCurrencyCode})
+              </label>
+              <input
+                type="number"
+                step="0.0001"
+                min="0.0001"
+                value={jrnFxRate}
+                disabled={jrnCurrency.toUpperCase() === baseCurrencyCode.toUpperCase()}
+                onChange={(e) => setJrnFxRate(e.target.value)}
+                className="w-full h-9 px-3 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950 text-xs font-mono disabled:opacity-60"
+              />
+            </div>
+          </div>
+          {jrnCurrency.toUpperCase() !== baseCurrencyCode.toUpperCase() && (
+            <div className="rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950/60 px-3 py-2 flex items-center justify-between text-xs">
+              <span className="text-zinc-600 dark:text-zinc-400">Auto-Converted Base Posting ({baseCurrencyCode})</span>
+              <span className="font-mono tabular-nums font-semibold text-zinc-900 dark:text-zinc-100">
+                {formatCurrency((Number(jrnAmount) || 0) / (Number(jrnFxRate) || 1))}
+              </span>
+            </div>
+          )}
           <div>
             <label className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1">Description</label>
             <input type="text" value={jrnDesc} onChange={(e) => setJrnDesc(e.target.value)} required className="w-full h-9 px-3 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950 text-xs" />

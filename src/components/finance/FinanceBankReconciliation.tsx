@@ -3,6 +3,7 @@ import {
   ArrowLeftRight,
   CheckCircle2,
   Download,
+  FileDown,
   FilePlus2,
   FileSpreadsheet,
   Link2,
@@ -16,6 +17,7 @@ import {
 } from 'lucide-react';
 import { apiRequest } from '../../lib/api';
 import { formatDate } from '../../lib/format';
+import { exportTableToPdf } from '../../lib/pdfExport';
 import type {
   BankReconciliationPayload,
   BankStatementLineItem,
@@ -616,6 +618,50 @@ export function FinanceBankReconciliation({
     }
   }
 
+  function handleExportPdf() {
+    if (!activeStatement) return;
+    const today = new Date().toISOString().slice(0, 10);
+    exportTableToPdf({
+      title: 'Bank Reconciliation Statement Report',
+      subtitle: `${activeStatement.ref} - ${activeStatement.statement_name}`,
+      moduleLabel: 'Finance · Bank Reconciliation',
+      filename: `kscat-bank-recon-${activeStatement.ref}-${today}.pdf`,
+      orientation: 'landscape',
+      metadata: [
+        { label: 'Bank Account', value: `${activeStatement.account_ref} (${currency})` },
+        { label: 'Period', value: `${formatDate(activeStatement.period_start)} to ${formatDate(activeStatement.period_end)}` },
+        { label: 'Statement Status', value: activeStatement.status.toUpperCase() },
+        { label: 'Line Filter', value: matchStatus === 'all' ? 'All Lines' : matchStatus.toUpperCase() },
+      ],
+      kpis: [
+        { label: 'Closing Balance', value: formatMoneyWithCode(summary.closingBalance, currency), sublabel: `Opening: ${formatMoneyWithCode(summary.openingBalance, currency)}` },
+        { label: 'Matched Lines', value: `${summary.matchedCount} / ${summary.totalLines}`, sublabel: `Net: ${formatMoneyWithCode(summary.matchedNet, currency)}`, tone: 'positive' },
+        { label: 'Unmatched Items', value: `${summary.unmatchedCount} (${formatMoneyWithCode(summary.unmatchedVolume, currency)})`, tone: summary.unmatchedCount > 0 ? 'warning' : 'positive' },
+        { label: 'Recon Variance', value: formatMoneyWithCode(summary.reconciliationGap, currency), tone: Math.abs(summary.reconciliationGap) < 0.01 ? 'positive' : 'danger' },
+      ],
+      columns: [
+        { header: 'Date', format: (l: BankStatementLineItem) => formatDate(l.tx_date), width: 22 },
+        { header: 'Reference', format: (l: BankStatementLineItem) => l.reference || '-', width: 26 },
+        { header: 'Description', key: 'description' },
+        { header: 'Type', format: (l: BankStatementLineItem) => (l.direction === 'credit' ? 'Credit (In)' : 'Debit (Out)'), width: 22 },
+        { header: 'Amount', align: 'right', format: (l: BankStatementLineItem) => formatMoneyWithCode(l.amount, currency) },
+        { header: 'Match Status', format: (l: BankStatementLineItem) => l.match_status.toUpperCase(), width: 24 },
+        { header: 'Matched Journal', format: (l: BankStatementLineItem) => l.matched_journal_ref || '-', width: 26 },
+      ],
+      rows: lines,
+      footerRow: [
+        'Totals',
+        '',
+        `${lines.length} Statement Lines`,
+        '',
+        formatMoneyWithCode(summary.statementNetFlow, currency),
+        `${summary.matchedCount} Matched`,
+        '',
+      ],
+    });
+    onNotify('Bank Reconciliation PDF downloaded.');
+  }
+
   return (
     <div className="space-y-5">
       {/* 4-Column Summary Strip */}
@@ -787,15 +833,26 @@ export function FinanceBankReconciliation({
             )}
 
             {activeStatement && (
-              <button
-                type="button"
-                onClick={handleExportCsv}
-                disabled={exporting || summary.totalLines === 0}
-                className="h-9 px-3 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-zinc-800 inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 disabled:opacity-50"
-              >
-                <Download className="w-3.5 h-3.5 shrink-0" />
-                <span>{exporting ? 'Exporting...' : 'Export CSV'}</span>
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={handleExportCsv}
+                  disabled={exporting || summary.totalLines === 0}
+                  className="h-9 px-3 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-zinc-800 inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 disabled:opacity-50"
+                >
+                  <Download className="w-3.5 h-3.5 shrink-0" />
+                  <span>{exporting ? 'Exporting...' : 'Export CSV'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleExportPdf}
+                  disabled={summary.totalLines === 0}
+                  className="h-9 px-3 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-zinc-800 inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 disabled:opacity-50"
+                >
+                  <FileDown className="w-3.5 h-3.5 shrink-0" />
+                  <span>Export PDF</span>
+                </button>
+              </>
             )}
 
             {activeStatement && canDelete && (

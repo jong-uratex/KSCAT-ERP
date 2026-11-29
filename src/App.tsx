@@ -62,7 +62,11 @@ const UserProfileView = lazy(() =>
 const WorkspaceToolsView = lazy(() =>
   import('./components/WorkspaceToolsView').then((m) => ({ default: m.WorkspaceToolsView }))
 );
+const GuestFormKioskPage = lazy(() =>
+  import('./components/projects/GuestFormKioskPage').then((m) => ({ default: m.GuestFormKioskPage }))
+);
 import { setDefaultCurrency } from './lib/format';
+import { setPdfCompanyContext } from './lib/pdfExport';
 import type {
   EnabledModulesMap,
   GlobalSearchResult,
@@ -195,7 +199,7 @@ const NAV_ITEMS: NavItem[] = [
     label: 'Settings',
     section: 'Account & System',
     Icon: Settings,
-    visible: (p) => can(p, 'admin', 'read'),
+    visible: (p) => can(p, 'admin', 'read') || can(p, 'audit', 'read'),
   },
 ];
 
@@ -227,6 +231,7 @@ export default function App() {
   function applySystemSettings(settings?: SystemSettings | null) {
     if (!settings) return;
     setSystemSettings(settings);
+    setPdfCompanyContext(settings);
     if (settings.default_currency) {
       setDefaultCurrency(settings.default_currency);
     }
@@ -275,6 +280,17 @@ export default function App() {
       setEnabledModules({});
       setSystemSettings(null);
     }
+  }
+
+  const guestFormSlug =
+    typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('guest-form')?.trim() : null;
+
+  if (guestFormSlug) {
+    return (
+      <Suspense fallback={<div className="min-h-screen bg-zinc-100 flex items-center justify-center text-sm text-zinc-600">Loading event guest form...</div>}>
+        <GuestFormKioskPage slug={guestFormSlug} />
+      </Suspense>
+    );
   }
 
   if (!user) {
@@ -556,16 +572,22 @@ export default function App() {
                 onNotify={notify}
               />
             )}
-            {currentNav?.key === 'settings' && can(permissions, 'admin', 'read') && (
-              <AdminSecurityView
-                currentUser={user}
-                permissions={permissions}
-                onUserUpdated={refreshCurrentUser}
-                onModulesChanged={refreshCurrentUser}
-                onSettingsChanged={refreshCurrentUser}
-                onNotify={notify}
-              />
-            )}
+            {currentNav?.key === 'settings' &&
+              (can(permissions, 'admin', 'read') || can(permissions, 'audit', 'read')) && (
+                <AdminSecurityView
+                  currentUser={user}
+                  permissions={permissions}
+                  focusHint={
+                    searchFocus?.moduleKey === 'settings' || searchFocus?.moduleKey === 'admin'
+                      ? searchFocus
+                      : null
+                  }
+                  onUserUpdated={refreshCurrentUser}
+                  onModulesChanged={refreshCurrentUser}
+                  onSettingsChanged={refreshCurrentUser}
+                  onNotify={notify}
+                />
+              )}
           </Suspense>
         </main>
       </div>

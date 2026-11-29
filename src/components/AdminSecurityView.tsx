@@ -22,6 +22,7 @@ import type {
   PermissionMap,
   PermissionModule,
   RoleDefinition,
+  SearchFocusHint,
   SecurityPolicy,
   SystemSettings,
   UserProfile,
@@ -33,6 +34,7 @@ import { SystemAuditLogView } from './SystemAuditLogView';
 interface AdminSecurityViewProps {
   currentUser: UserProfile;
   permissions: PermissionMap;
+  focusHint?: SearchFocusHint | null;
   onUserUpdated: () => Promise<void>;
   onModulesChanged: () => Promise<void>;
   onSettingsChanged: () => Promise<void>;
@@ -42,6 +44,7 @@ interface AdminSecurityViewProps {
 export function AdminSecurityView({
   currentUser,
   permissions,
+  focusHint,
   onUserUpdated,
   onModulesChanged,
   onSettingsChanged,
@@ -171,6 +174,18 @@ export function AdminSecurityView({
   useEffect(() => {
     loadAll();
   }, []);
+
+  useEffect(() => {
+    if (!focusHint?.subTab) return;
+    const validTabs = ['users', 'system', 'roles', 'policy', 'modules', 'integrations', 'audit'] as const;
+    if ((validTabs as readonly string[]).includes(focusHint.subTab)) {
+      if (focusHint.subTab === 'audit' && canAuditRead) {
+        setTab('audit');
+      } else if (focusHint.subTab !== 'audit' && canAdminRead) {
+        setTab(focusHint.subTab as (typeof validTabs)[number]);
+      }
+    }
+  }, [focusHint, canAdminRead, canAuditRead]);
 
   function promptDelete(url: string, label: string, warning?: string, afterDelete?: () => void) {
     setDeleteError('');

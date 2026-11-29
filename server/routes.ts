@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import type { AppEnv, DbClient } from './db_adapter.ts';
-import { getChallengeSigningSecret, getEnabledModulesMap, seedSampleBusinessData, writeAuditLog } from './db.ts';
+import { getChallengeSigningSecret, getEnabledModulesMap, seedSampleBusinessData, writeAuditLog, type AuditChangeDiff } from './db.ts';
 import {
   PERMISSION_CATALOG,
   hasPermission,
@@ -304,7 +304,7 @@ export function createApiRouter(db: DbClient, env: AppEnv): WebRouter {
   async function nextDocRef(table: string, prefix: string): Promise<string> {
     const ym = new Date().toISOString().slice(2, 7).replace('-', '');
     const fullPrefix = `${prefix}${ym}-`;
-    const allowed = new Set(['third_parties', 'proposals', 'sales_orders', 'purchase_orders', 'invoices', 'projects', 'tasks']);
+    const allowed = new Set(['third_parties', 'proposals', 'sales_orders', 'purchase_orders', 'invoices', 'projects', 'tasks', 'journal_entries']);
     if (!allowed.has(table)) {
       throw new Error('Invalid reference sequence table');
     }
@@ -3508,8 +3508,13 @@ export function createApiRouter(db: DbClient, env: AppEnv): WebRouter {
         action: 'CREATE_ROLE',
         module: 'admin',
         entityRef: slug,
-        details: `Created RBAC role ${cleanName}`,
+        details: `Created RBAC role ${cleanName} (MFA required: ${requireMfa ? 'Yes' : 'No'})`,
+        changes: [
+          { field: 'name', before: null, after: cleanName },
+          { field: 'require_mfa', before: false, after: Boolean(requireMfa) },
+        ],
         ipAddress: getClientIp(req),
+        severity: 'warning',
       }));
       res.status(201).json({ id: Number(info.lastInsertRowid), slug, name: cleanName });
     } catch {
@@ -3520,7 +3525,7 @@ export function createApiRouter(db: DbClient, env: AppEnv): WebRouter {
   router.put('/admin/roles/:id', authenticate, requirePermission('admin', 'manage_roles'), async (req: AuthenticatedRequest, res) => {
     const id = Number(req.params.id);
     const existing = (await db.prepare('SELECT * FROM roles WHERE id = ?').get(id)) as
-      | { id: number; slug: string; name: string; is_system: number }
+      | { id: number; slug: string; name: string; description: string; permissions_json: string; require_mfa: number; is_system: number }
       | undefined;
     if (!existing) {
       res.status(404).json({ error: 'Role not found.' });
@@ -3537,6 +3542,39 @@ export function createApiRouter(db: DbClient, env: AppEnv): WebRouter {
       };
     }
 
+    const changes: AuditChangeDiff[] = [];
+    const cleanNextName = name ? String(name).trim() : null;
+    if (cleanNextName && cleanNextName !== existing.name) {
+      changes.push({ field: 'name', before: existing.name, after: cleanNextName });
+    }
+    if (description !== undefined && String(description).trim() !== (existing.description ?? '')) {
+      changes.push({ field: 'description', before: existing.description ?? '', after: String(description).trim() });
+    }
+    if (requireMfa !== undefined && Boolean(requireMfa) !== Boolean(existing.require_mfa)) {
+      changes.push({ field: 'require_mfa', before: Boolean(existing.require_mfa), after: Boolean(requireMfa) });
+    }
+    if (nextPermissions) {
+      let prevPerms: Record<string, string[]> = {};
+      try {
+        prevPerms = JSON.parse(existing.permissions_json || '{}') as Record<string, string[]>;
+      } catch {
+        prevPerms = {};
+      }
+      const nextPermsMap = nextPermissions as Record<string, string[]>;
+      const allMods = new Set([...Object.keys(prevPerms), ...Object.keys(nextPermsMap)]);
+      for (const mod of allMods) {
+        const prevList = Array.isArray(prevPerms[mod]) ? [...prevPerms[mod]].sort() : [];
+        const nextList = Array.isArray(nextPermsMap[mod]) ? [...nextPermsMap[mod]].sort() : [];
+        if (JSON.stringify(prevList) !== JSON.stringify(nextList)) {
+          changes.push({
+            field: `permissions.${mod}`,
+            before: prevList.join(', ') || 'none',
+            after: nextList.join(', ') || 'none',
+          });
+        }
+      }
+    }
+
     (await db.prepare(
       `UPDATE roles
        SET name = COALESCE(?, name),
@@ -3545,20 +3583,22 @@ export function createApiRouter(db: DbClient, env: AppEnv): WebRouter {
            require_mfa = COALESCE(?, require_mfa)
        WHERE id = ?`
     ).run(
-      name ? String(name).trim() : null,
+      cleanNextName,
       description !== undefined ? String(description).trim() : null,
       nextPermissions ? JSON.stringify(nextPermissions) : null,
       requireMfa !== undefined ? (requireMfa ? 1 : 0) : null,
       id
     ));
 
+    const changedLabel = changes.length > 0 ? ` (${changes.map((c) => c.field).join(', ')})` : '';
     (await writeAuditLog(db, {
       userId: req.authUser!.id,
       userEmail: req.authUser!.email,
       action: 'UPDATE_ROLE_PERMISSIONS',
       module: 'admin',
       entityRef: existing.slug,
-      details: `Updated permissions/MFA policy for role ${existing.name}`,
+      details: `Updated permissions/MFA policy for role ${cleanNextName ?? existing.name}${changedLabel}`,
+      changes,
       ipAddress: getClientIp(req),
       severity: 'warning',
     }));
@@ -3590,7 +3630,8 @@ export function createApiRouter(db: DbClient, env: AppEnv): WebRouter {
       action: 'DELETE_ROLE',
       module: 'admin',
       entityRef: existing.slug,
-      details: `Deleted role ${existing.name}`,
+      details: `Deleted custom RBAC role ${existing.name}`,
+      changes: [{ field: 'role', before: existing.name, after: 'deleted' }],
       ipAddress: getClientIp(req),
       severity: 'warning',
     }));
@@ -3648,6 +3689,11 @@ export function createApiRouter(db: DbClient, env: AppEnv): WebRouter {
         module: 'admin',
         entityRef: cleanUsername,
         details: `Created user ${cleanEmail} with role ${role.name}`,
+        changes: [
+          { field: 'email', before: null, after: cleanEmail },
+          { field: 'role', before: null, after: role.name },
+          { field: 'is_active', before: null, after: true },
+        ],
         ipAddress: getClientIp(req),
       }));
 
@@ -3679,22 +3725,49 @@ export function createApiRouter(db: DbClient, env: AppEnv): WebRouter {
       return;
     }
 
+    const changes: AuditChangeDiff[] = [];
+
     if (newPassword) {
       if (String(newPassword).length < policy.min_password_length) {
         res.status(400).json({ error: `Password must be at least ${policy.min_password_length} characters.` });
         return;
       }
       (await db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(hashPassword(String(newPassword)), id));
+      changes.push({ field: 'password_reset_by_admin', before: 'unchanged', after: 'reset' });
     }
 
     if (unlockAccount) {
       (await db.prepare('UPDATE users SET failed_attempts = 0, locked_until = NULL WHERE id = ?').run(id));
+      changes.push({ field: 'locked_status', before: 'locked', after: 'unlocked' });
     }
 
     if (resetMfa) {
       (await db.prepare(
         `UPDATE users SET mfa_enabled = 0, mfa_secret = NULL, mfa_pending_secret = NULL, recovery_codes_json = '[]' WHERE id = ?`
       ).run(id));
+      changes.push({ field: 'mfa_enabled', before: Boolean(target.mfa_enabled), after: false });
+    }
+
+    const cleanFullName = fullName ? String(fullName).trim() : null;
+    const cleanEmail = email && String(email).includes('@') ? String(email).trim().toLowerCase() : null;
+    const cleanUsername = username ? String(username).trim().toLowerCase() : null;
+    const nextRoleId = roleId ? Number(roleId) : null;
+
+    if (cleanFullName && cleanFullName !== target.full_name) {
+      changes.push({ field: 'full_name', before: target.full_name, after: cleanFullName });
+    }
+    if (cleanEmail && cleanEmail !== target.email) {
+      changes.push({ field: 'email', before: target.email, after: cleanEmail });
+    }
+    if (cleanUsername && cleanUsername !== target.username) {
+      changes.push({ field: 'username', before: target.username, after: cleanUsername });
+    }
+    if (nextRoleId && nextRoleId !== target.role_id) {
+      const nextRoleRow = (await db.prepare('SELECT name FROM roles WHERE id = ?').get(nextRoleId)) as { name: string } | undefined;
+      changes.push({ field: 'role', before: target.role_name, after: nextRoleRow?.name ?? `Role #${nextRoleId}` });
+    }
+    if (isActive !== undefined && Boolean(isActive) !== Boolean(target.is_active)) {
+      changes.push({ field: 'is_active', before: Boolean(target.is_active), after: Boolean(isActive) });
     }
 
     try {
@@ -3707,10 +3780,10 @@ export function createApiRouter(db: DbClient, env: AppEnv): WebRouter {
              is_active = COALESCE(?, is_active)
          WHERE id = ?`
       ).run(
-        fullName ? String(fullName).trim() : null,
-        email && String(email).includes('@') ? String(email).trim().toLowerCase() : null,
-        username ? String(username).trim().toLowerCase() : null,
-        roleId ? Number(roleId) : null,
+        cleanFullName,
+        cleanEmail,
+        cleanUsername,
+        nextRoleId,
         isActive !== undefined ? (isActive ? 1 : 0) : null,
         id
       ));
@@ -3723,15 +3796,28 @@ export function createApiRouter(db: DbClient, env: AppEnv): WebRouter {
       (await db.prepare('UPDATE sessions SET revoked = 1 WHERE user_id = ?').run(id));
     }
 
+    const action = resetMfa
+      ? 'ADMIN_RESET_MFA'
+      : unlockAccount
+        ? 'ADMIN_UNLOCK_USER'
+        : isActive === false
+          ? 'ADMIN_DEACTIVATE_USER'
+          : isActive === true && target.is_active === 0
+            ? 'ADMIN_REACTIVATE_USER'
+            : 'UPDATE_USER';
+    const summaryLabel = changes.length > 0 ? ` (${changes.map((c) => `${c.field}: ${c.before} → ${c.after}`).join('; ')})` : '';
+    const isElevated = Boolean(resetMfa || isActive === false || (nextRoleId && nextRoleId !== target.role_id) || newPassword);
+
     (await writeAuditLog(db, {
       userId: req.authUser!.id,
       userEmail: req.authUser!.email,
-      action: resetMfa ? 'ADMIN_RESET_MFA' : unlockAccount ? 'ADMIN_UNLOCK_USER' : 'UPDATE_USER',
+      action,
       module: 'admin',
-      entityRef: target.username,
-      details: `Updated user ${target.email}`,
+      entityRef: cleanUsername ?? target.username,
+      details: `Updated user ${cleanEmail ?? target.email}${summaryLabel}`,
+      changes,
       ipAddress: getClientIp(req),
-      severity: resetMfa || isActive === false ? 'warning' : 'info',
+      severity: isElevated ? 'warning' : 'info',
     }));
 
     res.json({ user: sanitizeUser((await getUserWithRoleById(id))!) });
@@ -3762,7 +3848,11 @@ export function createApiRouter(db: DbClient, env: AppEnv): WebRouter {
       action: 'DELETE_USER',
       module: 'admin',
       entityRef: target.username,
-      details: `Deleted user ${target.email}`,
+      details: `Deleted user ${target.email} (former role: ${target.role_name})`,
+      changes: [
+        { field: 'email', before: target.email, after: 'deleted' },
+        { field: 'role', before: target.role_name, after: 'removed' },
+      ],
       ipAddress: getClientIp(req),
       severity: 'warning',
     }));
@@ -3774,7 +3864,14 @@ export function createApiRouter(db: DbClient, env: AppEnv): WebRouter {
   });
 
   router.put('/admin/policy', authenticate, requirePermission('admin', 'manage_roles'), async (req: AuthenticatedRequest, res) => {
+    const beforePolicy = (await getSecurityPolicy());
     const { maxFailedAttempts, lockoutMinutes, sessionTtlHours, enforceMfaGlobal, minPasswordLength } = req.body ?? {};
+    const nextMaxFailed = maxFailedAttempts !== undefined ? Math.min(20, Math.max(2, Number(maxFailedAttempts))) : null;
+    const nextLockout = lockoutMinutes !== undefined ? Math.min(1440, Math.max(1, Number(lockoutMinutes))) : null;
+    const nextSessionTtl = sessionTtlHours !== undefined ? Math.min(168, Math.max(1, Number(sessionTtlHours))) : null;
+    const nextEnforceMfa = enforceMfaGlobal !== undefined ? (enforceMfaGlobal ? 1 : 0) : null;
+    const nextMinPw = minPasswordLength !== undefined ? Math.min(32, Math.max(8, Number(minPasswordLength))) : null;
+
     (await db.prepare(
       `UPDATE security_policy
        SET max_failed_attempts = COALESCE(?, max_failed_attempts),
@@ -3784,23 +3881,42 @@ export function createApiRouter(db: DbClient, env: AppEnv): WebRouter {
            min_password_length = COALESCE(?, min_password_length),
            updated_at = datetime('now')
        WHERE id = 1`
-    ).run(
-      maxFailedAttempts !== undefined ? Math.min(20, Math.max(2, Number(maxFailedAttempts))) : null,
-      lockoutMinutes !== undefined ? Math.min(1440, Math.max(1, Number(lockoutMinutes))) : null,
-      sessionTtlHours !== undefined ? Math.min(168, Math.max(1, Number(sessionTtlHours))) : null,
-      enforceMfaGlobal !== undefined ? (enforceMfaGlobal ? 1 : 0) : null,
-      minPasswordLength !== undefined ? Math.min(32, Math.max(8, Number(minPasswordLength))) : null
-    ));
+    ).run(nextMaxFailed, nextLockout, nextSessionTtl, nextEnforceMfa, nextMinPw));
+
+    const afterPolicy = (await getSecurityPolicy());
+    const changes: AuditChangeDiff[] = [];
+    const policyFields = [
+      'max_failed_attempts',
+      'lockout_minutes',
+      'session_ttl_hours',
+      'enforce_mfa_global',
+      'min_password_length',
+    ] as const;
+    for (const key of policyFields) {
+      const beforeVal = key === 'enforce_mfa_global' ? Boolean(beforePolicy[key]) : beforePolicy[key];
+      const afterVal = key === 'enforce_mfa_global' ? Boolean(afterPolicy[key]) : afterPolicy[key];
+      if (beforeVal !== afterVal) {
+        changes.push({ field: key, before: beforeVal, after: afterVal });
+      }
+    }
+
+    const mfaDisabled = beforePolicy.enforce_mfa_global === 1 && afterPolicy.enforce_mfa_global === 0;
+    const summaryText = changes.length > 0
+      ? `Updated security policy: ${changes.map((c) => `${c.field} (${c.before} → ${c.after})`).join(', ')}`
+      : 'Saved organization authentication & MFA policy (no field deltas)';
+
     (await writeAuditLog(db, {
       userId: req.authUser!.id,
       userEmail: req.authUser!.email,
       action: 'UPDATE_SECURITY_POLICY',
       module: 'admin',
-      details: 'Updated organization authentication & MFA policy',
+      entityRef: 'security_policy',
+      details: summaryText,
+      changes,
       ipAddress: getClientIp(req),
-      severity: 'warning',
+      severity: mfaDisabled ? 'critical' : 'warning',
     }));
-    res.json({ policy: (await getSecurityPolicy()) });
+    res.json({ policy: afterPolicy });
   });
 
   router.get('/admin/settings', authenticate, requirePermission('admin', 'read'), async (_req, res) => {
@@ -3808,6 +3924,7 @@ export function createApiRouter(db: DbClient, env: AppEnv): WebRouter {
   });
 
   router.put('/admin/settings', authenticate, requirePermission('admin', 'write'), async (req: AuthenticatedRequest, res) => {
+    const beforeSettings = (await getSystemSettings());
     const {
       appName,
       companyName,
@@ -3860,30 +3977,68 @@ export function createApiRouter(db: DbClient, env: AppEnv): WebRouter {
       String(dateFormat ?? 'MMM d, yyyy').trim() || 'MMM d, yyyy'
     ));
 
+    const afterSettings = (await getSystemSettings());
+    const settingsFields = [
+      'app_name',
+      'company_name',
+      'company_email',
+      'company_phone',
+      'company_address',
+      'tax_id',
+      'default_currency',
+      'default_tax_rate',
+      'default_payment_terms',
+      'default_incoterm',
+      'fiscal_year_start',
+      'date_format',
+    ] as const;
+    const changes: AuditChangeDiff[] = [];
+    for (const key of settingsFields) {
+      if (String(beforeSettings[key] ?? '') !== String(afterSettings[key] ?? '')) {
+        changes.push({ field: key, before: beforeSettings[key], after: afterSettings[key] });
+      }
+    }
+    const financialChange = changes.some((c) =>
+      ['default_currency', 'default_tax_rate', 'tax_id', 'fiscal_year_start'].includes(c.field)
+    );
+    const detailsText = changes.length > 0
+      ? `Updated system configuration (${changes.map((c) => `${c.field}: ${c.before} → ${c.after}`).join(', ')})`
+      : `Saved system settings (${cleanCompany}, currency: ${cleanCurrency})`;
+
     (await writeAuditLog(db, {
       userId: req.authUser!.id,
       userEmail: req.authUser!.email,
       action: 'UPDATE_SYSTEM_SETTINGS',
       module: 'admin',
       entityRef: cleanAppName,
-      details: `Updated system settings (${cleanCompany}, currency: ${cleanCurrency})`,
+      details: detailsText,
+      changes,
       ipAddress: getClientIp(req),
-      severity: 'info',
+      severity: financialChange ? 'warning' : 'info',
     }));
 
-    res.json({ settings: (await getSystemSettings()) });
+    res.json({ settings: afterSettings });
   });
 
   const AUDIT_AUTH_ACTIONS_SQL = `'LOGIN_SUCCESS', 'LOGIN_FAILED', 'LOGIN_MFA_SUCCESS', 'MFA_FAILED', 'MFA_RECOVERY_USED', 'MFA_RECOVERY_FAILED', 'MFA_ENROLLED', 'MFA_DISABLED', 'MFA_RECOVERY_REGENERATED', 'ACCOUNT_LOCKED', 'LOGOUT', 'SESSION_REVOKED', 'CHANGE_PASSWORD'`;
-  const AUDIT_CONFIG_ACTIONS_SQL = `'UPDATE_SYSTEM_SETTINGS', 'UPDATE_SECURITY_POLICY', 'ENABLE_MODULE', 'DISABLE_MODULE', 'UPDATE_INTEGRATION', 'CREATE_ROLE', 'UPDATE_ROLE_PERMISSIONS', 'DELETE_ROLE', 'WORKSPACE_BOOTSTRAP', 'CREATE_CURRENCY', 'UPDATE_CURRENCY', 'DELETE_CURRENCY', 'CREATE_TAX_RATE', 'UPDATE_TAX_RATE', 'DELETE_TAX_RATE', 'CREATE_FISCAL_PERIOD', 'TOGGLE_FISCAL_PERIOD', 'DELETE_FISCAL_PERIOD'`;
-  const AUDIT_PERM_ACTIONS_SQL = `'CREATE_ROLE', 'UPDATE_ROLE_PERMISSIONS', 'DELETE_ROLE', 'UPDATE_SECURITY_POLICY', 'PERMISSION_DENIED', 'CREATE_USER', 'UPDATE_USER', 'DELETE_USER', 'ADMIN_UNLOCK_USER', 'ADMIN_RESET_MFA', 'WORKSPACE_BOOTSTRAP'`;
+  const AUDIT_CONFIG_ACTIONS_SQL = `'UPDATE_SYSTEM_SETTINGS', 'UPDATE_SECURITY_POLICY', 'ENABLE_MODULE', 'DISABLE_MODULE', 'UPDATE_INTEGRATION', 'CREATE_ROLE', 'UPDATE_ROLE_PERMISSIONS', 'DELETE_ROLE', 'WORKSPACE_BOOTSTRAP', 'CREATE_CURRENCY', 'UPDATE_CURRENCY', 'DELETE_CURRENCY', 'CREATE_TAX_RATE', 'UPDATE_TAX_RATE', 'DELETE_TAX_RATE', 'CREATE_FISCAL_PERIOD', 'TOGGLE_FISCAL_PERIOD', 'DELETE_FISCAL_PERIOD', 'UPSERT_PERIOD_EXCHANGE_RATE', 'DELETE_PERIOD_EXCHANGE_RATE'`;
+  const AUDIT_PERM_ACTIONS_SQL = `'CREATE_ROLE', 'UPDATE_ROLE_PERMISSIONS', 'DELETE_ROLE', 'UPDATE_SECURITY_POLICY', 'PERMISSION_DENIED', 'CREATE_USER', 'UPDATE_USER', 'DELETE_USER', 'ADMIN_UNLOCK_USER', 'ADMIN_RESET_MFA', 'ADMIN_DEACTIVATE_USER', 'ADMIN_REACTIVATE_USER', 'WORKSPACE_BOOTSTRAP'`;
+  const AUDIT_ADMIN_ACTIONS_SQL = `'CREATE_USER', 'UPDATE_USER', 'DELETE_USER', 'ADMIN_UNLOCK_USER', 'ADMIN_RESET_MFA', 'ADMIN_DEACTIVATE_USER', 'ADMIN_REACTIVATE_USER', 'CREATE_ROLE', 'UPDATE_ROLE_PERMISSIONS', 'DELETE_ROLE', 'WORKSPACE_BOOTSTRAP', 'PERMISSION_DENIED', 'EXPORT_AUDIT_LOGS'`;
+  const AUDIT_SECURITY_ACTIONS_SQL = `'UPDATE_SECURITY_POLICY', 'UPDATE_ROLE_PERMISSIONS', 'CREATE_ROLE', 'DELETE_ROLE', 'ADMIN_RESET_MFA', 'ADMIN_UNLOCK_USER', 'ADMIN_DEACTIVATE_USER', 'MFA_ENROLLED', 'MFA_DISABLED', 'MFA_RECOVERY_USED', 'MFA_RECOVERY_REGENERATED', 'ACCOUNT_LOCKED', 'LOGIN_FAILED', 'MFA_FAILED', 'MFA_RECOVERY_FAILED', 'SESSION_REVOKED', 'PERMISSION_DENIED'`;
+  const AUDIT_SYSTEM_ACTIONS_SQL = `'UPDATE_SYSTEM_SETTINGS', 'ENABLE_MODULE', 'DISABLE_MODULE', 'UPDATE_INTEGRATION', 'CREATE_CURRENCY', 'UPDATE_CURRENCY', 'DELETE_CURRENCY', 'CREATE_TAX_RATE', 'UPDATE_TAX_RATE', 'DELETE_TAX_RATE', 'CREATE_FISCAL_PERIOD', 'TOGGLE_FISCAL_PERIOD', 'DELETE_FISCAL_PERIOD', 'UPSERT_PERIOD_EXCHANGE_RATE', 'DELETE_PERIOD_EXCHANGE_RATE'`;
 
   function buildAuditFilterClause(query: Record<string, unknown>) {
     const conditions: string[] = [];
     const params: (string | number)[] = [];
 
     const category = String(query.category ?? 'all');
-    if (category === 'authentication') {
+    if (category === 'admin') {
+      conditions.push(`action IN (${AUDIT_ADMIN_ACTIONS_SQL})`);
+    } else if (category === 'security') {
+      conditions.push(`(action IN (${AUDIT_SECURITY_ACTIONS_SQL}) OR (action = 'UPDATE_INTEGRATION' AND entity_ref IN ('ldap', 'payment_gateways')))`);
+    } else if (category === 'system') {
+      conditions.push(`action IN (${AUDIT_SYSTEM_ACTIONS_SQL})`);
+    } else if (category === 'authentication') {
       conditions.push(`action IN (${AUDIT_AUTH_ACTIONS_SQL})`);
     } else if (category === 'config' || category === 'configuration') {
       conditions.push(`action IN (${AUDIT_CONFIG_ACTIONS_SQL})`);
@@ -3903,19 +4058,37 @@ export function createApiRouter(db: DbClient, env: AppEnv): WebRouter {
       params.push(moduleFilter);
     }
 
+    const actorFilter = String(query.actor ?? 'all').trim().toLowerCase();
+    if (actorFilter && actorFilter !== 'all') {
+      conditions.push('LOWER(user_email) = ?');
+      params.push(actorFilter);
+    }
+
     const severity = String(query.severity ?? 'all');
     if (severity === 'info' || severity === 'warning' || severity === 'critical') {
       conditions.push('severity = ?');
       params.push(severity);
     }
 
+    const dateFrom = String(query.dateFrom ?? '').trim();
+    if (/^\d{4}-\d{2}-\d{2}$/.test(dateFrom)) {
+      conditions.push('created_at >= ?');
+      params.push(`${dateFrom} 00:00:00`);
+    }
+
+    const dateTo = String(query.dateTo ?? '').trim();
+    if (/^\d{4}-\d{2}-\d{2}$/.test(dateTo)) {
+      conditions.push('created_at <= ?');
+      params.push(`${dateTo} 23:59:59`);
+    }
+
     const search = String(query.search ?? '').trim().toLowerCase();
     if (search) {
       const pattern = `%${search}%`;
       conditions.push(
-        `(LOWER(user_email) LIKE ? OR LOWER(action) LIKE ? OR LOWER(module) LIKE ? OR LOWER(entity_ref) LIKE ? OR LOWER(details) LIKE ? OR LOWER(ip_address) LIKE ?)`
+        `(LOWER(user_email) LIKE ? OR LOWER(action) LIKE ? OR LOWER(module) LIKE ? OR LOWER(entity_ref) LIKE ? OR LOWER(details) LIKE ? OR LOWER(changes_json) LIKE ? OR LOWER(ip_address) LIKE ?)`
       );
-      params.push(pattern, pattern, pattern, pattern, pattern, pattern);
+      params.push(pattern, pattern, pattern, pattern, pattern, pattern, pattern);
     }
 
     const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
@@ -3939,10 +4112,17 @@ export function createApiRouter(db: DbClient, env: AppEnv): WebRouter {
       .prepare(`SELECT DISTINCT module FROM audit_logs ORDER BY module ASC`)
       .all()) as Array<{ module: string }>;
 
+    const actorRows = (await db
+      .prepare(`SELECT DISTINCT user_email FROM audit_logs ORDER BY user_email ASC`)
+      .all()) as Array<{ user_email: string }>;
+
     const summary = (await db
       .prepare(
         `SELECT
            COUNT(*) AS total,
+           COALESCE(SUM(CASE WHEN action IN (${AUDIT_ADMIN_ACTIONS_SQL}) THEN 1 ELSE 0 END), 0) AS admin_count,
+           COALESCE(SUM(CASE WHEN action IN (${AUDIT_SECURITY_ACTIONS_SQL}) OR (action = 'UPDATE_INTEGRATION' AND entity_ref IN ('ldap', 'payment_gateways')) THEN 1 ELSE 0 END), 0) AS security_count,
+           COALESCE(SUM(CASE WHEN action IN (${AUDIT_SYSTEM_ACTIONS_SQL}) THEN 1 ELSE 0 END), 0) AS system_config_count,
            COALESCE(SUM(CASE WHEN action IN (${AUDIT_AUTH_ACTIONS_SQL}) THEN 1 ELSE 0 END), 0) AS auth_count,
            COALESCE(SUM(CASE WHEN action IN (${AUDIT_CONFIG_ACTIONS_SQL}) THEN 1 ELSE 0 END), 0) AS config_count,
            COALESCE(SUM(CASE WHEN action IN (${AUDIT_PERM_ACTIONS_SQL}) THEN 1 ELSE 0 END), 0) AS permission_count,
@@ -3952,6 +4132,9 @@ export function createApiRouter(db: DbClient, env: AppEnv): WebRouter {
       )
       .get()) as {
       total: number;
+      admin_count: number;
+      security_count: number;
+      system_config_count: number;
       auth_count: number;
       config_count: number;
       permission_count: number;
@@ -3963,6 +4146,7 @@ export function createApiRouter(db: DbClient, env: AppEnv): WebRouter {
       logs,
       totalFiltered: filteredCountRow?.cnt ?? logs.length,
       modules: moduleRows.map((m) => m.module).filter(Boolean),
+      actors: actorRows.map((a) => a.user_email).filter(Boolean),
       summary,
     });
   });
@@ -3981,11 +4165,11 @@ export function createApiRouter(db: DbClient, env: AppEnv): WebRouter {
       return `"${s.replace(/"/g, '""')}"`;
     };
 
-    const header = ['ID', 'Timestamp (UTC)', 'Actor Email', 'Module', 'Action', 'Entity Ref', 'Severity', 'IP Address', 'Details']
+    const header = ['ID', 'Timestamp (UTC)', 'Actor Email', 'Module', 'Action', 'Entity Ref', 'Severity', 'IP Address', 'Details', 'Changed Fields']
       .map(sanitizeCsvCell)
       .join(',');
     const rows = logs.map((l) =>
-      [l.id, l.created_at, l.user_email, l.module, l.action, l.entity_ref, l.severity, l.ip_address, l.details]
+      [l.id, l.created_at, l.user_email, l.module, l.action, l.entity_ref, l.severity, l.ip_address, l.details, l.changes_json]
         .map(sanitizeCsvCell)
         .join(',')
     );

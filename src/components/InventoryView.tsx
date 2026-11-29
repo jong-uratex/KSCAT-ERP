@@ -1,7 +1,8 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { ArrowLeftRight, Barcode, Boxes, Layers, PackageCheck, Pencil, Plus, Search, Trash2, Warehouse as WarehouseIcon } from 'lucide-react';
+import { ArrowLeftRight, Barcode, Boxes, FileDown, Layers, PackageCheck, Pencil, Plus, Search, Trash2, Warehouse as WarehouseIcon } from 'lucide-react';
 import { apiRequest, can } from '../lib/api';
 import { formatCurrency, formatDateTime } from '../lib/format';
+import { exportTableToPdf } from '../lib/pdfExport';
 import type {
   PermissionMap,
   ProductItem,
@@ -445,6 +446,112 @@ export function InventoryView({ permissions, focusHint, onNotify }: InventoryVie
     return stockLevels.find((s) => s.product_id === productId && s.warehouse_id === warehouseId)?.quantity ?? 0;
   }
 
+  function handleExportPdf() {
+    const today = new Date().toISOString().slice(0, 10);
+    if (tab === 'catalog') {
+      const physicalCount = filteredProducts.filter((p) => p.product_type === 'product').length;
+      const stockValue = filteredProducts.reduce(
+        (s, p) => s + (p.product_type === 'product' ? p.cost_price * p.total_stock : 0),
+        0
+      );
+      exportTableToPdf({
+        title: 'Product Catalog & Stock Valuation',
+        subtitle: 'SKU Pricing, Barcodes & On-Hand Inventory Levels',
+        moduleLabel: 'Supply Chain · Products & Stock',
+        filename: `kscat-product-catalog-${today}.pdf`,
+        orientation: 'landscape',
+        kpis: [
+          { label: 'Catalog Items', value: String(filteredProducts.length) },
+          { label: 'Physical SKUs', value: String(physicalCount) },
+          { label: 'Stock Cost Value', value: formatCurrency(stockValue), tone: 'accent' },
+        ],
+        columns: [
+          { header: 'SKU', key: 'ref', width: 22 },
+          { header: 'Item Name', key: 'name' },
+          { header: 'Barcode', format: (p: ProductItem) => p.barcode || '-', width: 28 },
+          { header: 'Type / Category', format: (p: ProductItem) => `${p.product_type} · ${p.category}` },
+          { header: 'Cost Price', align: 'right', format: (p: ProductItem) => formatCurrency(p.cost_price) },
+          { header: 'Sell Price', align: 'right', format: (p: ProductItem) => formatCurrency(p.sell_price) },
+          { header: 'On Hand', align: 'right', format: (p: ProductItem) => (p.product_type === 'service' ? 'Service' : String(p.total_stock)) },
+        ],
+        rows: filteredProducts,
+      });
+    } else if (tab === 'warehouses') {
+      const physicalProducts = products.filter((p) => p.product_type === 'product');
+      exportTableToPdf({
+        title: 'Warehouse Stock Matrix',
+        subtitle: 'Multi-Warehouse Stock Distribution by SKU',
+        moduleLabel: 'Supply Chain · Warehouses',
+        filename: `kscat-warehouse-matrix-${today}.pdf`,
+        orientation: 'landscape',
+        columns: [
+          { header: 'SKU', key: 'ref', width: 22 },
+          { header: 'Product', key: 'name' },
+          ...warehouses.map((w) => ({
+            header: w.ref,
+            align: 'right' as const,
+            format: (p: ProductItem) => String(getWarehouseStock(p.id, w.id)),
+          })),
+          { header: 'Total Units', align: 'right', format: (p: ProductItem) => String(p.total_stock) },
+        ],
+        rows: physicalProducts,
+      });
+    } else if (tab === 'lots') {
+      exportTableToPdf({
+        title: 'Lots & Serial Number Traceability',
+        subtitle: 'Batch Inventory, Expiry Dates & Warehouse Locations',
+        moduleLabel: 'Supply Chain · Lots & Serials',
+        filename: `kscat-lots-serials-${today}.pdf`,
+        orientation: 'landscape',
+        columns: [
+          { header: 'Lot / Batch', key: 'lot_number', width: 26 },
+          { header: 'Serial Range', format: (l: ProductLot) => l.serial_number || '-', width: 28 },
+          { header: 'Product', format: (l: ProductLot) => `${l.product_ref} · ${l.product_name}` },
+          { header: 'Warehouse', key: 'warehouse_name' },
+          { header: 'Expiry', format: (l: ProductLot) => l.expiry_date || 'No Expiry', width: 24 },
+          { header: 'Qty', align: 'right', format: (l: ProductLot) => String(l.quantity), width: 16 },
+          { header: 'Status', format: (l: ProductLot) => l.status.toUpperCase(), width: 22 },
+        ],
+        rows: lots,
+      });
+    } else if (tab === 'variants') {
+      exportTableToPdf({
+        title: 'Product Variants & SKUs',
+        subtitle: 'Attribute Configurations & Variant Stock Levels',
+        moduleLabel: 'Supply Chain · Variants',
+        filename: `kscat-product-variants-${today}.pdf`,
+        columns: [
+          { header: 'Variant SKU', format: (v: ProductVariant) => `${v.product_ref}-${v.sku_suffix}`, width: 30 },
+          { header: 'Base Product', key: 'product_name' },
+          { header: 'Attribute', key: 'attribute_name' },
+          { header: 'Value', key: 'attribute_value' },
+          { header: 'Effective Price', align: 'right', format: (v: ProductVariant) => formatCurrency(v.base_sell_price + v.price_delta) },
+          { header: 'Stock', align: 'right', format: (v: ProductVariant) => String(v.stock_qty), width: 18 },
+        ],
+        rows: variants,
+      });
+    } else {
+      exportTableToPdf({
+        title: 'Stock Movement Audit Trail',
+        subtitle: 'Inbound Receipts, Outbound Shipments & Warehouse Transfers',
+        moduleLabel: 'Supply Chain · Stock Movements',
+        filename: `kscat-stock-movements-${today}.pdf`,
+        orientation: 'landscape',
+        columns: [
+          { header: 'Timestamp', format: (m: StockMovement) => formatDateTime(m.created_at), width: 32 },
+          { header: 'Product', format: (m: StockMovement) => `${m.product_ref} · ${m.product_name}` },
+          { header: 'Warehouse', key: 'warehouse_name' },
+          { header: 'Type', format: (m: StockMovement) => m.movement_type.toUpperCase(), width: 22 },
+          { header: 'Qty Delta', align: 'right', format: (m: StockMovement) => (m.quantity_delta >= 0 ? `+${m.quantity_delta}` : String(m.quantity_delta)), width: 20 },
+          { header: 'Reference / Reason', format: (m: StockMovement) => `${m.doc_ref ? `${m.doc_ref} - ` : ''}${m.reason}` },
+          { header: 'Actor', key: 'created_by', width: 32 },
+        ],
+        rows: movements,
+      });
+    }
+    onNotify('Inventory PDF report downloaded.');
+  }
+
   return (
     <div className="space-y-5">
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
@@ -514,6 +621,15 @@ export function InventoryView({ permissions, focusHint, onNotify }: InventoryVie
               />
             </div>
           )}
+
+          <button
+            type="button"
+            onClick={handleExportPdf}
+            className="px-3 py-2 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-zinc-800 inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+          >
+            <FileDown className="w-3.5 h-3.5" />
+            <span>Export PDF</span>
+          </button>
 
           {canAdjust && (
             <button

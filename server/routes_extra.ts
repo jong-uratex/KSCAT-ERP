@@ -1,10 +1,10 @@
 import crypto from 'node:crypto';
 import { runErpAiAssist } from './ai.ts';
 import type { AppEnv, DbClient } from './db_adapter.ts';
-import { getEnabledModulesMap, writeAuditLog } from './db.ts';
+import { DEFAULT_GUEST_FORM_FIELDS, getEnabledModulesMap, writeAuditLog, type AuditChangeDiff } from './db.ts';
 import { hasPermission, type PermissionAction, type PermissionMap, type PermissionModule } from './rbac.ts';
 import type { AuthenticatedRequest } from './routes.ts';
-import { createCurrencyService } from './services/currencyService.ts';
+import { createCurrencyService, round2 } from './services/currencyService.ts';
 import { WebRouter, type ApiRequest, type ApiResponse, type NextFunction } from './web_router.ts';
 
 export type AuthenticatedReq = AuthenticatedRequest;
@@ -120,7 +120,7 @@ export function createExtraApiRouter(db: DbClient, env: AppEnv, deps: ExtraRoute
   router.put('/modules/:key', authenticate, requirePermission('admin', 'write'), async (req: AuthenticatedReq, res) => {
     const key = String(req.params.key ?? '').trim();
     const existing = (await db.prepare('SELECT * FROM modules_config WHERE module_key = ?').get(key)) as
-      | { module_key: string; name: string; locked: number }
+      | { module_key: string; name: string; enabled: number; locked: number }
       | undefined;
     if (!existing) {
       res.status(404).json({ error: 'Module not found.' });
@@ -142,8 +142,15 @@ export function createExtraApiRouter(db: DbClient, env: AppEnv, deps: ExtraRoute
       module: 'admin',
       entityRef: key,
       details: `${enabled ? 'Enabled' : 'Disabled'} optional ERP module: ${existing.name}`,
+      changes: [
+        {
+          field: 'enabled',
+          before: existing.enabled === 1 ? 'enabled' : 'disabled',
+          after: enabled ? 'enabled' : 'disabled',
+        },
+      ],
       ipAddress: getClientIp(req),
-      severity: 'info',
+      severity: enabled ? 'info' : 'warning',
     }));
     res.json({ ok: true, enabledModules: (await getEnabledModulesMap(db)) });
   });
@@ -1913,13 +1920,28 @@ export function createExtraApiRouter(db: DbClient, env: AppEnv, deps: ExtraRoute
   function advanceRecurringDate(dateStr: string, frequency: string): string {
     const d = new Date(`${dateStr}T00:00:00Z`);
     if (Number.isNaN(d.getTime())) return new Date().toISOString().slice(0, 10);
-    if (frequency === 'annual') {
+    if (frequency === 'weekly') {
+      d.setUTCDate(d.getUTCDate() + 7);
+    } else if (frequency === 'biweekly') {
+      d.setUTCDate(d.getUTCDate() + 14);
+    } else if (frequency === 'annual') {
       d.setUTCFullYear(d.getUTCFullYear() + 1);
+    } else if (frequency === 'semi_annual') {
+      d.setUTCMonth(d.getUTCMonth() + 6);
     } else if (frequency === 'quarterly') {
       d.setUTCMonth(d.getUTCMonth() + 3);
     } else {
       d.setUTCMonth(d.getUTCMonth() + 1);
     }
+    return d.toISOString().slice(0, 10);
+  }
+
+  function addDaysIso(dateStr: string, days: number): string {
+    const d = new Date(`${dateStr}T00:00:00Z`);
+    if (Number.isNaN(d.getTime())) {
+      return new Date(Date.now() + days * 86400000).toISOString().slice(0, 10);
+    }
+    d.setUTCDate(d.getUTCDate() + Math.max(0, Math.round(days)));
     return d.toISOString().slice(0, 10);
   }
 
@@ -6340,7 +6362,9 @@ ${txBlocks}
 
     const expenseRows = (await db
       .prepare(
-        `SELECT er.ref, er.category, er.expense_date, er.amount, er.description, e.full_name AS employee_name
+        `SELECT er.ref, er.category, er.expense_date,
+                CASE WHEN er.base_amount > 0 THEN er.base_amount ELSE ROUND(er.amount / (CASE WHEN er.exchange_rate > 0 THEN er.exchange_rate ELSE 1 END), 2) END AS amount,
+                er.description, e.full_name AS employee_name
          FROM expense_reports er
          LEFT JOIN employees e ON e.id = er.employee_id
          WHERE er.status IN ('approved', 'paid')
@@ -6855,7 +6879,1223 @@ ${txBlocks}
     res.json({ ok: true });
   });
 
-  // Recurring Invoice Templates
+  async function resolveDepartmentHead(departmentName: string): Promise<{ headName: string; headEmail: string }> {
+    const cleanDept = String(departmentName || '').trim().toLowerCase();
+    const emps = (await db
+      .prepare("SELECT full_name, email, department, job_title FROM employees WHERE status != 'terminated' ORDER BY id ASC")
+      .all()) as Array<{ full_name: string; email: string; department: string; job_title: string }>;
+    const users = (await db
+      .prepare(
+        `SELECT u.full_name, u.email, u.department, u.job_title, r.slug AS role_slug
+         FROM users u
+         JOIN roles r ON r.id = u.role_id
+         WHERE u.is_active = 1
+         ORDER BY CASE WHEN r.slug = 'super_admin' THEN 0 WHEN r.slug = 'manager' THEN 1 WHEN r.slug = 'accountant' THEN 2 ELSE 3 END, u.id ASC`
+      )
+      .all()) as Array<{
+      full_name: string;
+      email: string;
+      department: string;
+      job_title: string;
+      role_slug: string;
+    }>;
+
+    const headRegex = /\b(head|director|lead|manager|controller|vp|chief|supervisor)\b/i;
+
+    const matchingUserDeptHead = users.find(
+      (u) => cleanDept && u.department.toLowerCase() === cleanDept && headRegex.test(`${u.job_title} ${u.role_slug}`)
+    );
+    if (matchingUserDeptHead) {
+      return { headName: matchingUserDeptHead.full_name, headEmail: matchingUserDeptHead.email };
+    }
+
+    const matchingEmpDeptHead = emps.find(
+      (e) => cleanDept && e.department.toLowerCase() === cleanDept && headRegex.test(e.job_title)
+    );
+    if (matchingEmpDeptHead) {
+      return { headName: matchingEmpDeptHead.full_name, headEmail: matchingEmpDeptHead.email };
+    }
+
+    const anyDeptUser = users.find((u) => cleanDept && u.department.toLowerCase() === cleanDept);
+    if (anyDeptUser) {
+      return { headName: anyDeptUser.full_name, headEmail: anyDeptUser.email };
+    }
+
+    const fallbackUser = users[0];
+    if (fallbackUser) {
+      return { headName: fallbackUser.full_name, headEmail: fallbackUser.email };
+    }
+    const fallbackEmp = emps[0];
+    return {
+      headName: fallbackEmp?.full_name || 'Department Approver',
+      headEmail: fallbackEmp?.email || 'approvals@kscat-erp.example',
+    };
+  }
+
+  async function emitExpenseNotification(params: {
+    recipientEmail: string;
+    recipientRole: 'department_head' | 'employee';
+    eventType: 'expense_submitted' | 'expense_approved' | 'expense_rejected' | 'expense_paid';
+    entityId: number;
+    entityRef: string;
+    title: string;
+    message: string;
+    createdBy: string;
+  }) {
+    const info = await db
+      .prepare(
+        `INSERT INTO workflow_notifications
+         (recipient_email, recipient_role, event_type, entity_type, entity_id, entity_ref, title, message, is_read, created_by)
+         VALUES (?, ?, ?, 'expense_report', ?, ?, ?, ?, 0, ?)`
+      )
+      .run(
+        params.recipientEmail,
+        params.recipientRole,
+        params.eventType,
+        params.entityId,
+        params.entityRef,
+        params.title,
+        params.message,
+        params.createdBy
+      );
+    return db.prepare('SELECT * FROM workflow_notifications WHERE id = ?').get(info.lastInsertRowid);
+  }
+
+  async function loadExpenseApprovalsData(filters: {
+    status?: string;
+    department?: string;
+    employeeId?: number | null;
+    q?: string;
+    dateFrom?: string;
+    dateTo?: string;
+  }) {
+    const baseCurrency = await currencyService.getBaseCurrency();
+    const allExpenses = (await db
+      .prepare(
+        `SELECT er.*,
+                e.full_name AS employee_name,
+                e.email AS employee_email,
+                e.job_title AS job_title,
+                COALESCE(NULLIF(er.department, ''), e.department, 'Operations') AS department,
+                p.ref AS project_ref,
+                p.title AS project_title
+         FROM expense_reports er
+         JOIN employees e ON e.id = er.employee_id
+         LEFT JOIN projects p ON p.id = er.project_id
+         ORDER BY CASE WHEN er.status = 'submitted' THEN 0 WHEN er.status = 'draft' THEN 1 WHEN er.status = 'approved' THEN 2 WHEN er.status = 'rejected' THEN 3 ELSE 4 END,
+                  er.expense_date DESC, er.id DESC`
+      )
+      .all()) as Array<Record<string, unknown>>;
+
+    const normalizedAll: Array<
+      Record<string, unknown> & { currency: string; exchange_rate: number; base_amount: number }
+    > = allExpenses.map((row) => {
+      const amount = Number(row.amount) || 0;
+      const fx = Number(row.exchange_rate) > 0 ? Number(row.exchange_rate) : 1;
+      const baseAmt = Number(row.base_amount) > 0 ? Number(row.base_amount) : round2(amount / fx);
+      return {
+        ...row,
+        currency: String(row.currency || baseCurrency.code).toUpperCase(),
+        exchange_rate: fx,
+        base_amount: baseAmt,
+      };
+    });
+
+    const qLower = (filters.q || '').trim().toLowerCase();
+    const filtered = normalizedAll.filter((r) => {
+      if (filters.status && filters.status !== 'all' && r.status !== filters.status) return false;
+      if (filters.department && filters.department !== 'all' && String(r.department) !== filters.department) return false;
+      if (filters.employeeId && Number(r.employee_id) !== filters.employeeId) return false;
+      if (filters.dateFrom && String(r.expense_date) < filters.dateFrom) return false;
+      if (filters.dateTo && String(r.expense_date) > filters.dateTo) return false;
+      if (qLower) {
+        const hay = `${r.ref} ${r.employee_name} ${r.department} ${r.category} ${r.merchant || ''} ${r.receipt_ref || ''} ${r.description || ''}`.toLowerCase();
+        if (!hay.includes(qLower)) return false;
+      }
+      return true;
+    });
+
+    const employees = (await db
+      .prepare("SELECT id, ref, full_name, email, department, job_title FROM employees WHERE status != 'terminated' ORDER BY full_name ASC")
+      .all()) as Array<{
+      id: number;
+      ref: string;
+      full_name: string;
+      email: string;
+      department: string;
+      job_title: string;
+    }>;
+
+    const deptSet = new Set<string>(['Operations', 'Finance & Accounting', 'Field Engineering', 'Engineering', 'Sales']);
+    for (const e of employees) {
+      if (e.department) deptSet.add(e.department);
+    }
+    for (const r of normalizedAll) {
+      if (r.department) deptSet.add(String(r.department));
+    }
+
+    const departmentHeads: Array<{ department: string; headName: string; headEmail: string }> = [];
+    for (const dept of Array.from(deptSet).sort()) {
+      const resolved = await resolveDepartmentHead(dept);
+      departmentHeads.push({ department: dept, ...resolved });
+    }
+
+    const notifications = (await db
+      .prepare('SELECT * FROM workflow_notifications ORDER BY is_read ASC, id DESC LIMIT 50')
+      .all()) as Array<Record<string, unknown>>;
+
+    const projects = await db.prepare('SELECT * FROM projects ORDER BY id DESC').all();
+    const currencies = await db.prepare('SELECT * FROM currencies ORDER BY is_base DESC, code ASC').all();
+
+    const submitted = normalizedAll.filter((r) => r.status === 'submitted');
+    const approved = normalizedAll.filter((r) => r.status === 'approved');
+    const paid = normalizedAll.filter((r) => r.status === 'paid');
+    const drafts = normalizedAll.filter((r) => r.status === 'draft');
+    const rejected = normalizedAll.filter((r) => r.status === 'rejected');
+
+    const summary = {
+      totalCount: normalizedAll.length,
+      draftCount: drafts.length,
+      submittedCount: submitted.length,
+      pendingAmountBase: round2(submitted.reduce((s, r) => s + r.base_amount, 0)),
+      approvedUnpaidCount: approved.length,
+      approvedUnpaidBase: round2(approved.reduce((s, r) => s + r.base_amount, 0)),
+      paidCount: paid.length,
+      paidTotalBase: round2(paid.reduce((s, r) => s + r.base_amount, 0)),
+      rejectedCount: rejected.length,
+      unreadNotificationsCount: notifications.filter((n) => Number(n.is_read) === 0).length,
+    };
+
+    return {
+      expenses: filtered,
+      employees,
+      departmentHeads,
+      projects,
+      currencies,
+      baseCurrency,
+      notifications,
+      summary,
+    };
+  }
+
+  router.get('/finance/expense-approvals', authenticate, requirePermission('billing', 'read'), async (req, res) => {
+    const status = typeof req.query.status === 'string' ? req.query.status : 'all';
+    const department = typeof req.query.department === 'string' ? req.query.department : 'all';
+    const employeeId = req.query.employeeId ? Number(req.query.employeeId) : null;
+    const q = typeof req.query.q === 'string' ? req.query.q : '';
+    const dateFrom = typeof req.query.dateFrom === 'string' ? req.query.dateFrom : '';
+    const dateTo = typeof req.query.dateTo === 'string' ? req.query.dateTo : '';
+
+    const payload = await loadExpenseApprovalsData({ status, department, employeeId, q, dateFrom, dateTo });
+    res.json(payload);
+  });
+
+  router.get('/finance/expense-approvals/export', authenticate, requirePermission('billing', 'read'), async (req, res) => {
+    const status = typeof req.query.status === 'string' ? req.query.status : 'all';
+    const department = typeof req.query.department === 'string' ? req.query.department : 'all';
+    const q = typeof req.query.q === 'string' ? req.query.q : '';
+    const payload = await loadExpenseApprovalsData({ status, department, q });
+
+    const headers = [
+      'Ref',
+      'Expense Date',
+      'Employee',
+      'Department',
+      'Category',
+      'Merchant',
+      'Receipt Ref',
+      'Currency',
+      'Amount',
+      'Tax',
+      'FX Rate',
+      `Base Amount (${payload.baseCurrency.code})`,
+      'Status',
+      'Dept Head Email',
+      'Reviewed By',
+      'Decision Notes',
+      'Description',
+    ];
+    const rows = (payload.expenses as Array<Record<string, unknown>>).map((r) => [
+      r.ref,
+      r.expense_date,
+      r.employee_name,
+      r.department,
+      r.category,
+      r.merchant || '',
+      r.receipt_ref || '',
+      r.currency,
+      Number(r.amount || 0).toFixed(2),
+      Number(r.tax_amount || 0).toFixed(2),
+      Number(r.exchange_rate || 1).toFixed(4),
+      Number(r.base_amount || 0).toFixed(2),
+      r.status,
+      r.department_head_email || '',
+      r.reviewed_by || r.approved_by || '',
+      r.decision_notes || '',
+      r.description || '',
+    ]);
+    const csv = [
+      headers.map((h) => sanitizeCsvCell(h)).join(','),
+      ...rows.map((row) => row.map((cell) => sanitizeCsvCell(cell)).join(',')),
+    ].join('\n');
+    res.json({
+      filename: `kscat-expense-approvals-${new Date().toISOString().slice(0, 10)}.csv`,
+      csv,
+    });
+  });
+
+  router.post('/finance/expense-approvals/notifications/read-all', authenticate, requirePermission('billing', 'read'), async (_req, res) => {
+    await db.prepare('UPDATE workflow_notifications SET is_read = 1 WHERE is_read = 0').run();
+    res.json({ ok: true });
+  });
+
+  router.post('/finance/expense-approvals/notifications/:id/read', authenticate, requirePermission('billing', 'read'), async (req, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isFinite(id) || id <= 0) {
+      res.status(400).json({ error: 'Invalid notification id.' });
+      return;
+    }
+    await db.prepare('UPDATE workflow_notifications SET is_read = 1 WHERE id = ?').run(id);
+    res.json({ ok: true });
+  });
+
+  router.post('/finance/expense-approvals', authenticate, requirePermission('billing', 'write'), async (req: AuthenticatedReq, res) => {
+    const {
+      employeeId,
+      department,
+      category = 'Travel & Lodging',
+      expenseDate,
+      amount,
+      taxAmount = 0,
+      currency = 'USD',
+      exchangeRate,
+      merchant = '',
+      receiptRef = '',
+      projectId = null,
+      description = '',
+      action = 'submit',
+    } = req.body ?? {};
+
+    const empId = Number(employeeId);
+    const amt = Number(amount);
+    if (!Number.isFinite(empId) || empId <= 0 || !Number.isFinite(amt) || amt <= 0) {
+      res.status(400).json({ error: 'Valid employee and positive expense amount are required.' });
+      return;
+    }
+
+    const emp = (await db
+      .prepare('SELECT id, full_name, email, department FROM employees WHERE id = ?')
+      .get(empId)) as { id: number; full_name: string; email: string; department: string } | undefined;
+    if (!emp) {
+      res.status(404).json({ error: 'Employee not found.' });
+      return;
+    }
+
+    const cleanDate = String(expenseDate || new Date().toISOString().slice(0, 10)).slice(0, 10);
+    const cleanDept = String(department || emp.department || 'Operations').trim();
+    const cleanCat = String(category || 'Travel & Lodging').trim();
+    const cleanDesc = String(description || '').trim();
+    const cleanMerchant = String(merchant || '').trim();
+    const cleanReceipt = String(receiptRef || '').trim();
+    const cleanProjId = projectId !== null && projectId !== '' && Number(projectId) > 0 ? Number(projectId) : null;
+    const targetStatus = action === 'draft' ? 'draft' : 'submitted';
+
+    let normalized: Awaited<ReturnType<typeof currencyService.normalizeTransactionToBase>>;
+    try {
+      normalized = await currencyService.normalizeTransactionToBase({
+        currency,
+        originalAmount: amt,
+        txDate: cleanDate,
+        explicitRate: exchangeRate !== undefined ? Number(exchangeRate) : null,
+      });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Invalid currency rate.' });
+      return;
+    }
+
+    const resolvedHead = await resolveDepartmentHead(cleanDept);
+    const ref = await seqRef('expense_reports', 'EXP');
+    const nowIso = new Date().toISOString();
+
+    const info = await db
+      .prepare(
+        `INSERT INTO expense_reports
+         (ref, employee_id, category, expense_date, amount, tax_amount, currency, exchange_rate, base_amount, department, department_head_email, merchant, receipt_ref, project_id, description, status, approved_by, submitted_by_email, submitted_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?)`
+      )
+      .run(
+        ref,
+        emp.id,
+        cleanCat,
+        cleanDate,
+        amt,
+        Number(taxAmount) || 0,
+        normalized.currency,
+        normalized.exchangeRate,
+        normalized.baseAmount,
+        cleanDept,
+        resolvedHead.headEmail,
+        cleanMerchant,
+        cleanReceipt,
+        cleanProjId,
+        cleanDesc,
+        targetStatus,
+        emp.email || req.authUser!.email,
+        targetStatus === 'submitted' ? nowIso : ''
+      );
+
+    const createdId = Number(info.lastInsertRowid);
+    let notification: unknown = null;
+    if (targetStatus === 'submitted') {
+      notification = await emitExpenseNotification({
+        recipientEmail: resolvedHead.headEmail,
+        recipientRole: 'department_head',
+        eventType: 'expense_submitted',
+        entityId: createdId,
+        entityRef: ref,
+        title: `Expense ${ref} awaiting ${cleanDept} review`,
+        message: `${emp.full_name} submitted ${normalized.currency} ${amt.toFixed(2)} (${normalized.baseCurrencyCode} ${normalized.baseAmount.toFixed(2)}) for ${cleanCat}${cleanMerchant ? ` at ${cleanMerchant}` : ''}.`,
+        createdBy: req.authUser!.email,
+      });
+    }
+
+    await writeAuditLog(db, {
+      userId: req.authUser!.id,
+      userEmail: req.authUser!.email,
+      action: targetStatus === 'draft' ? 'CREATE_EXPENSE_DRAFT' : 'SUBMIT_EXPENSE_REPORT',
+      module: 'billing',
+      entityRef: ref,
+      details: `${targetStatus === 'draft' ? 'Saved draft' : 'Submitted'} expense report ${ref} for ${emp.full_name} (${normalized.currency} ${amt.toFixed(2)} / ${normalized.baseCurrencyCode} ${normalized.baseAmount.toFixed(2)})`,
+      ipAddress: getClientIp(req),
+    });
+
+    const created = await db.prepare('SELECT * FROM expense_reports WHERE id = ?').get(createdId);
+    res.status(201).json({ expense: created, notification });
+  });
+
+  router.put('/finance/expense-approvals/:id', authenticate, requirePermission('billing', 'write'), async (req: AuthenticatedReq, res) => {
+    const id = Number(req.params.id);
+    const existing = (await db.prepare('SELECT * FROM expense_reports WHERE id = ?').get(id)) as
+      | {
+          id: number;
+          ref: string;
+          employee_id: number;
+          category: string;
+          expense_date: string;
+          amount: number;
+          tax_amount: number;
+          currency: string;
+          exchange_rate: number;
+          base_amount: number;
+          department: string;
+          merchant: string;
+          receipt_ref: string;
+          project_id: number | null;
+          description: string;
+          status: string;
+        }
+      | undefined;
+    if (!existing) {
+      res.status(404).json({ error: 'Expense report not found.' });
+      return;
+    }
+    if (existing.status === 'approved' || existing.status === 'paid') {
+      res.status(409).json({ error: 'Approved or paid expense reports cannot be edited.' });
+      return;
+    }
+
+    const {
+      employeeId,
+      department,
+      category,
+      expenseDate,
+      amount,
+      taxAmount,
+      currency,
+      exchangeRate,
+      merchant,
+      receiptRef,
+      projectId,
+      description,
+    } = req.body ?? {};
+
+    const nextDate = expenseDate ? String(expenseDate).slice(0, 10) : existing.expense_date;
+    const nextAmt = amount !== undefined ? Number(amount) : existing.amount;
+    if (!Number.isFinite(nextAmt) || nextAmt <= 0) {
+      res.status(400).json({ error: 'Positive expense amount is required.' });
+      return;
+    }
+    const nextCurrency = currency ? String(currency).trim().toUpperCase().slice(0, 8) : existing.currency || 'USD';
+    let normalized: Awaited<ReturnType<typeof currencyService.normalizeTransactionToBase>>;
+    try {
+      normalized = await currencyService.normalizeTransactionToBase({
+        currency: nextCurrency,
+        originalAmount: nextAmt,
+        txDate: nextDate,
+        explicitRate: exchangeRate !== undefined ? Number(exchangeRate) : null,
+      });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Invalid currency rate.' });
+      return;
+    }
+
+    const nextDept = department ? String(department).trim() : existing.department;
+    const resolvedHead = await resolveDepartmentHead(nextDept);
+    const nextProjId =
+      projectId === undefined
+        ? existing.project_id
+        : projectId === null || projectId === '' || Number(projectId) <= 0
+          ? null
+          : Number(projectId);
+
+    await db
+      .prepare(
+        `UPDATE expense_reports
+         SET employee_id = ?,
+             department = ?,
+             department_head_email = ?,
+             category = ?,
+             expense_date = ?,
+             amount = ?,
+             tax_amount = ?,
+             currency = ?,
+             exchange_rate = ?,
+             base_amount = ?,
+             merchant = ?,
+             receipt_ref = ?,
+             project_id = ?,
+             description = ?
+         WHERE id = ?`
+      )
+      .run(
+        employeeId !== undefined ? Number(employeeId) : existing.employee_id,
+        nextDept,
+        resolvedHead.headEmail,
+        category ? String(category).trim() : existing.category,
+        nextDate,
+        nextAmt,
+        taxAmount !== undefined ? Number(taxAmount) : existing.tax_amount,
+        normalized.currency,
+        normalized.exchangeRate,
+        normalized.baseAmount,
+        merchant !== undefined ? String(merchant).trim() : existing.merchant,
+        receiptRef !== undefined ? String(receiptRef).trim() : existing.receipt_ref,
+        nextProjId,
+        description !== undefined ? String(description).trim() : existing.description,
+        id
+      );
+
+    await writeAuditLog(db, {
+      userId: req.authUser!.id,
+      userEmail: req.authUser!.email,
+      action: 'UPDATE_EXPENSE_REPORT',
+      module: 'billing',
+      entityRef: existing.ref,
+      details: `Updated expense report ${existing.ref} (${normalized.currency} ${nextAmt.toFixed(2)})`,
+      ipAddress: getClientIp(req),
+    });
+
+    res.json(await db.prepare('SELECT * FROM expense_reports WHERE id = ?').get(id));
+  });
+
+  router.post('/finance/expense-approvals/:id/submit', authenticate, requirePermission('billing', 'write'), async (req: AuthenticatedReq, res) => {
+    const id = Number(req.params.id);
+    const existing = (await db
+      .prepare(
+        `SELECT er.*, e.full_name AS employee_name, e.email AS employee_email
+         FROM expense_reports er
+         JOIN employees e ON e.id = er.employee_id
+         WHERE er.id = ?`
+      )
+      .get(id)) as
+      | {
+          id: number;
+          ref: string;
+          employee_name: string;
+          employee_email: string;
+          department: string;
+          category: string;
+          merchant: string;
+          amount: number;
+          currency: string;
+          exchange_rate: number;
+          base_amount: number;
+          status: string;
+        }
+      | undefined;
+
+    if (!existing) {
+      res.status(404).json({ error: 'Expense report not found.' });
+      return;
+    }
+    if (existing.status === 'approved' || existing.status === 'paid') {
+      res.status(409).json({ error: `Expense ${existing.ref} is already ${existing.status}.` });
+      return;
+    }
+
+    const resolvedHead = await resolveDepartmentHead(existing.department);
+    const baseCurrency = await currencyService.getBaseCurrency();
+    const baseAmt =
+      existing.base_amount > 0
+        ? existing.base_amount
+        : round2(existing.amount / (existing.exchange_rate > 0 ? existing.exchange_rate : 1));
+    const nowIso = new Date().toISOString();
+
+    await db
+      .prepare(
+        `UPDATE expense_reports
+         SET status = 'submitted',
+             department_head_email = ?,
+             submitted_by_email = COALESCE(NULLIF(submitted_by_email, ''), ?),
+             submitted_at = ?,
+             reviewed_by = '',
+             reviewed_at = '',
+             decision_notes = ''
+         WHERE id = ?`
+      )
+      .run(resolvedHead.headEmail, existing.employee_email || req.authUser!.email, nowIso, id);
+
+    const notification = await emitExpenseNotification({
+      recipientEmail: resolvedHead.headEmail,
+      recipientRole: 'department_head',
+      eventType: 'expense_submitted',
+      entityId: existing.id,
+      entityRef: existing.ref,
+      title: `Expense ${existing.ref} awaiting ${existing.department} review`,
+      message: `${existing.employee_name} submitted ${existing.currency || baseCurrency.code} ${existing.amount.toFixed(2)} (${baseCurrency.code} ${baseAmt.toFixed(2)}) for ${existing.category}${existing.merchant ? ` at ${existing.merchant}` : ''}.`,
+      createdBy: req.authUser!.email,
+    });
+
+    await writeAuditLog(db, {
+      userId: req.authUser!.id,
+      userEmail: req.authUser!.email,
+      action: 'SUBMIT_EXPENSE_REPORT',
+      module: 'billing',
+      entityRef: existing.ref,
+      details: `Submitted ${existing.ref} to department head ${resolvedHead.headEmail}`,
+      ipAddress: getClientIp(req),
+    });
+
+    res.json({
+      expense: await db.prepare('SELECT * FROM expense_reports WHERE id = ?').get(id),
+      notification,
+    });
+  });
+
+  router.post('/finance/expense-approvals/:id/decide', authenticate, requirePermission('billing', 'validate'), async (req: AuthenticatedReq, res) => {
+    const id = Number(req.params.id);
+    const { status, decisionNotes = '' } = req.body ?? {};
+    if (!['approved', 'rejected', 'paid'].includes(status)) {
+      res.status(400).json({ error: 'Decision status must be approved, rejected, or paid.' });
+      return;
+    }
+
+    const existing = (await db
+      .prepare(
+        `SELECT er.*, e.full_name AS employee_name, e.email AS employee_email
+         FROM expense_reports er
+         JOIN employees e ON e.id = er.employee_id
+         WHERE er.id = ?`
+      )
+      .get(id)) as
+      | {
+          id: number;
+          ref: string;
+          employee_name: string;
+          employee_email: string;
+          department: string;
+          amount: number;
+          currency: string;
+          exchange_rate: number;
+          base_amount: number;
+          submitted_by_email: string;
+          status: string;
+        }
+      | undefined;
+
+    if (!existing) {
+      res.status(404).json({ error: 'Expense report not found.' });
+      return;
+    }
+    if (existing.status === 'paid') {
+      res.status(409).json({ error: `Expense ${existing.ref} has already been reimbursed and closed.` });
+      return;
+    }
+
+    const cleanNotes = String(decisionNotes || '').trim();
+    if (status === 'rejected' && !cleanNotes) {
+      res.status(400).json({ error: 'Please provide rejection feedback notes for the employee.' });
+      return;
+    }
+
+    const nowIso = new Date().toISOString();
+    const reviewer = req.authUser!.email;
+    const paidAt = status === 'paid' ? nowIso : '';
+
+    await db
+      .prepare(
+        `UPDATE expense_reports
+         SET status = ?,
+             approved_by = ?,
+             reviewed_by = ?,
+             reviewed_at = ?,
+             decision_notes = CASE WHEN ? != '' THEN ? ELSE decision_notes END,
+             paid_at = CASE WHEN ? = 'paid' THEN ? ELSE paid_at END
+         WHERE id = ?`
+      )
+      .run(status, reviewer, reviewer, nowIso, cleanNotes, cleanNotes, status, paidAt, id);
+
+    const baseCurrency = await currencyService.getBaseCurrency();
+    const baseAmt =
+      existing.base_amount > 0
+        ? existing.base_amount
+        : round2(existing.amount / (existing.exchange_rate > 0 ? existing.exchange_rate : 1));
+    const recipient = existing.submitted_by_email || existing.employee_email || req.authUser!.email;
+
+    const eventType =
+      status === 'approved'
+        ? 'expense_approved'
+        : status === 'rejected'
+          ? 'expense_rejected'
+          : 'expense_paid';
+    const title =
+      status === 'approved'
+        ? `Expense ${existing.ref} approved`
+        : status === 'rejected'
+          ? `Expense ${existing.ref} rejected`
+          : `Expense ${existing.ref} reimbursed`;
+    const message =
+      status === 'approved'
+        ? `${reviewer} approved ${existing.employee_name}'s ${existing.department} claim (${existing.currency || baseCurrency.code} ${existing.amount.toFixed(2)} / ${baseCurrency.code} ${baseAmt.toFixed(2)}).${cleanNotes ? ` Note: ${cleanNotes}` : ''}`
+        : status === 'rejected'
+          ? `${reviewer} rejected ${existing.employee_name}'s claim (${existing.currency || baseCurrency.code} ${existing.amount.toFixed(2)}). Reason: ${cleanNotes}`
+          : `Reimbursement settlement recorded by ${reviewer} for ${existing.currency || baseCurrency.code} ${existing.amount.toFixed(2)} (${baseCurrency.code} ${baseAmt.toFixed(2)}).`;
+
+    const notification = await emitExpenseNotification({
+      recipientEmail: recipient,
+      recipientRole: 'employee',
+      eventType,
+      entityId: existing.id,
+      entityRef: existing.ref,
+      title,
+      message,
+      createdBy: reviewer,
+    });
+
+    await writeAuditLog(db, {
+      userId: req.authUser!.id,
+      userEmail: reviewer,
+      action: `EXPENSE_${status.toUpperCase()}`,
+      module: 'billing',
+      entityRef: existing.ref,
+      details: `${status.toUpperCase()} expense ${existing.ref} (${existing.employee_name}, ${baseCurrency.code} ${baseAmt.toFixed(2)})${cleanNotes ? `: ${cleanNotes}` : ''}`,
+      ipAddress: getClientIp(req),
+      severity: status === 'rejected' ? 'warning' : 'info',
+    });
+
+    res.json({
+      expense: await db.prepare('SELECT * FROM expense_reports WHERE id = ?').get(id),
+      notification,
+    });
+  });
+
+  router.delete('/finance/expense-approvals/:id', authenticate, requirePermission('billing', 'delete'), async (req: AuthenticatedReq, res) => {
+    const id = Number(req.params.id);
+    const existing = (await db.prepare('SELECT ref, status FROM expense_reports WHERE id = ?').get(id)) as
+      | { ref: string; status: string }
+      | undefined;
+    if (!existing) {
+      res.status(404).json({ error: 'Expense report not found.' });
+      return;
+    }
+    if (existing.status === 'paid') {
+      res.status(409).json({ error: 'Paid expense reports cannot be deleted.' });
+      return;
+    }
+    await db.prepare('DELETE FROM workflow_notifications WHERE entity_type = ? AND entity_id = ?').run('expense_report', id);
+    await db.prepare('DELETE FROM expense_reports WHERE id = ?').run(id);
+    await writeAuditLog(db, {
+      userId: req.authUser!.id,
+      userEmail: req.authUser!.email,
+      action: 'DELETE_EXPENSE_REPORT',
+      module: 'billing',
+      entityRef: existing.ref,
+      details: `Deleted expense report ${existing.ref}`,
+      ipAddress: getClientIp(req),
+      severity: 'warning',
+    });
+    res.json({ ok: true });
+  });
+
+  // Recurring Invoice Templates & Automatic Scheduling Engine
+  const VALID_RECURRING_FREQUENCIES = ['weekly', 'biweekly', 'monthly', 'quarterly', 'semi_annual', 'annual'] as const;
+
+  function monthlyNormalizationFactor(frequency: string): number {
+    switch (frequency) {
+      case 'weekly':
+        return 52 / 12;
+      case 'biweekly':
+        return 26 / 12;
+      case 'quarterly':
+        return 1 / 3;
+      case 'semi_annual':
+        return 1 / 6;
+      case 'annual':
+        return 1 / 12;
+      default:
+        return 1;
+    }
+  }
+
+  async function loadRecurringWorkspace(filters?: {
+    invoiceType?: string;
+    status?: string;
+    frequency?: string;
+    dueOnly?: boolean;
+    q?: string;
+    asOfDate?: string;
+  }) {
+    const today = filters?.asOfDate && /^\d{4}-\d{2}-\d{2}$/.test(filters.asOfDate)
+      ? filters.asOfDate
+      : new Date().toISOString().slice(0, 10);
+    const baseCurrency = await currencyService.getBaseCurrency();
+
+    const rows = (await db
+      .prepare(
+        `SELECT ri.*, tp.name AS party_name, tp.ref AS party_ref, p.ref AS project_ref, p.title AS project_title
+         FROM recurring_invoices ri
+         JOIN third_parties tp ON tp.id = ri.third_party_id
+         LEFT JOIN projects p ON p.id = ri.project_id
+         ORDER BY ri.next_run_date ASC, ri.id DESC`
+      )
+      .all()) as Array<Record<string, unknown>>;
+
+    const enriched: Array<
+      Record<string, unknown> & {
+        currency: string;
+        total_ttc: number;
+        subtotal_ht: number;
+        tax_total: number;
+        due_days: number;
+        auto_schedule: number;
+        auto_validate: number;
+        occurrences_count: number;
+        max_occurrences: number | null;
+        exchange_rate: number;
+        base_total_ttc: number;
+        is_due: boolean;
+      }
+    > = await Promise.all(
+      rows.map(async (r) => {
+        const ccy = String(r.currency || baseCurrency.code).toUpperCase();
+        const totalTtc = round2(Number(r.total_ttc ?? 0));
+        let rate = 1;
+        let baseTotal = totalTtc;
+        if (ccy !== baseCurrency.code) {
+          try {
+            const conv = await currencyService.convertAmount({
+              amount: totalTtc,
+              fromCurrency: ccy,
+              toCurrency: baseCurrency.code,
+              txDate: today,
+            });
+            rate = conv.fromRate;
+            baseTotal = conv.convertedAmount;
+          } catch {
+            rate = 1;
+            baseTotal = totalTtc;
+          }
+        }
+        const status = String(r.status || 'active');
+        const nextRunDate = String(r.next_run_date || '');
+        const isDue = status === 'active' && Boolean(nextRunDate) && nextRunDate <= today;
+        return {
+          ...r,
+          currency: ccy,
+          total_ttc: totalTtc,
+          subtotal_ht: round2(Number(r.subtotal_ht ?? 0)),
+          tax_total: round2(Number(r.tax_total ?? 0)),
+          due_days: Number(r.due_days ?? 30),
+          auto_schedule: Number(r.auto_schedule ?? 1),
+          auto_validate: Number(r.auto_validate ?? 0),
+          occurrences_count: Number(r.occurrences_count ?? 0),
+          max_occurrences: r.max_occurrences !== null && r.max_occurrences !== undefined ? Number(r.max_occurrences) : null,
+          exchange_rate: rate,
+          base_total_ttc: baseTotal,
+          is_due: isDue,
+        };
+      })
+    );
+
+    const activeItems = enriched.filter((r) => r.status === 'active');
+    const mrrBase = round2(
+      activeItems
+        .filter((r) => r.invoice_type === 'customer')
+        .reduce((sum, r) => sum + Number(r.base_total_ttc) * monthlyNormalizationFactor(String(r.frequency)), 0)
+    );
+
+    const summary = {
+      totalCount: enriched.length,
+      activeCount: activeItems.length,
+      pausedCount: enriched.filter((r) => r.status === 'paused').length,
+      endedCount: enriched.filter((r) => r.status === 'ended').length,
+      dueNowCount: activeItems.filter((r) => r.is_due).length,
+      autoScheduledCount: activeItems.filter((r) => r.auto_schedule === 1).length,
+      autoValidateCount: activeItems.filter((r) => r.auto_validate === 1).length,
+      totalGeneratedCount: enriched.reduce((sum, r) => sum + Number(r.occurrences_count ?? 0), 0),
+      monthlyRecurringRevenueBase: mrrBase,
+      annualizedRunRateBase: round2(mrrBase * 12),
+    };
+
+    const q = (filters?.q || '').trim().toLowerCase();
+    const filtered = enriched.filter((r) => {
+      if (filters?.invoiceType && filters.invoiceType !== 'all' && r.invoice_type !== filters.invoiceType) return false;
+      if (filters?.status && filters.status !== 'all') {
+        if (filters.status === 'due_now') {
+          if (!r.is_due) return false;
+        } else if (r.status !== filters.status) {
+          return false;
+        }
+      }
+      if (filters?.frequency && filters.frequency !== 'all' && r.frequency !== filters.frequency) return false;
+      if (filters?.dueOnly && !r.is_due) return false;
+      if (q) {
+        const hay = `${r.ref} ${r.title} ${r.party_name} ${r.project_ref || ''} ${r.last_generated_ref || ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+
+    const runs = await db
+      .prepare(
+        `SELECT rir.*, ri.title AS template_title, tp.name AS party_name
+         FROM recurring_invoice_runs rir
+         LEFT JOIN recurring_invoices ri ON ri.id = rir.recurring_invoice_id
+         LEFT JOIN third_parties tp ON tp.id = ri.third_party_id
+         ORDER BY rir.executed_at DESC, rir.id DESC
+         LIMIT 80`
+      )
+      .all();
+
+    return {
+      templates: filtered,
+      runs,
+      summary,
+      baseCurrency,
+      asOfDate: today,
+    };
+  }
+
+  async function executeRecurringTemplate(params: {
+    tpl: {
+      id: number;
+      ref: string;
+      invoice_type: 'customer' | 'supplier';
+      third_party_id: number;
+      project_id: number | null;
+      title: string;
+      frequency: string;
+      end_date: string;
+      next_run_date: string;
+      due_days: number;
+      currency: string;
+      lines_json: string;
+      auto_validate: number;
+      max_occurrences: number | null;
+      occurrences_count: number;
+      status: string;
+      notes: string;
+    };
+    issueDate: string;
+    triggerMode: 'auto_schedule' | 'manual';
+    canAutoValidate: boolean;
+    actorEmail: string;
+    actorId: number;
+    ipAddress: string;
+  }) {
+    const { tpl, issueDate, triggerMode, canAutoValidate, actorEmail, actorId, ipAddress } = params;
+    const parsedLines = JSON.parse(tpl.lines_json || '[]');
+    const totals = computeFinanceLinesTotals(parsedLines);
+    if (totals.sanitized.length === 0) {
+      throw new Error(`Template ${tpl.ref} has no billing lines.`);
+    }
+
+    let fxRate = 1;
+    try {
+      const resolved = await currencyService.resolveExchangeRate(tpl.currency || 'USD', { txDate: issueDate });
+      fxRate = resolved.exchangeRate;
+    } catch {
+      fxRate = 1;
+    }
+
+    const prefix = tpl.invoice_type === 'supplier' ? 'SI' : 'IN';
+    const invRef = await nextSequenceRef('invoices', prefix);
+    const dueDays = Math.max(0, Math.min(365, Number(tpl.due_days ?? 30)));
+    const dueDate = addDaysIso(issueDate, dueDays);
+    const closedPeriod = tpl.auto_validate === 1 && canAutoValidate ? await getClosedPeriodForDate(issueDate) : undefined;
+    const finalInvStatus = tpl.auto_validate === 1 && canAutoValidate && !closedPeriod ? 'validated' : 'draft';
+
+    const baseDateForNext = tpl.next_run_date || issueDate;
+    const nextRun = advanceRecurringDate(baseDateForNext, tpl.frequency);
+    const nextCount = Number(tpl.occurrences_count ?? 0) + 1;
+    const maxReached = tpl.max_occurrences !== null && tpl.max_occurrences > 0 && nextCount >= tpl.max_occurrences;
+    const pastEndDate = Boolean(tpl.end_date) && nextRun > tpl.end_date;
+    const nextStatus = maxReached || pastEndDate ? 'ended' : tpl.status === 'ended' ? 'ended' : 'active';
+    const nowIso = new Date().toISOString();
+
+    await db.exec('BEGIN');
+    try {
+      const info = await db
+        .prepare(
+          `INSERT INTO invoices (ref, invoice_type, invoice_kind, third_party_id, project_id, currency, exchange_rate, source_ref, issue_date, due_date, status, lines_json, subtotal_ht, tax_total, total_ttc, amount_paid, notes, created_by)
+           VALUES (?, ?, 'standard', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`
+        )
+        .run(
+          invRef,
+          tpl.invoice_type,
+          tpl.third_party_id,
+          tpl.project_id ?? null,
+          tpl.currency || 'USD',
+          fxRate,
+          tpl.ref,
+          issueDate,
+          dueDate,
+          finalInvStatus,
+          JSON.stringify(totals.sanitized),
+          totals.subtotalHt,
+          totals.taxTotal,
+          totals.totalTtc,
+          `${tpl.title}${tpl.notes ? ` — ${tpl.notes}` : ''}`,
+          actorEmail
+        );
+
+      const newInvId = Number(info.lastInsertRowid);
+      await db
+        .prepare(
+          `UPDATE recurring_invoices
+           SET last_generated_ref = ?,
+               last_run_at = ?,
+               next_run_date = ?,
+               occurrences_count = ?,
+               status = ?
+           WHERE id = ?`
+        )
+        .run(invRef, nowIso, nextRun, nextCount, nextStatus, tpl.id);
+
+      const runMessage =
+        finalInvStatus === 'validated'
+          ? `Generated & auto-validated ${invRef} (${triggerMode === 'auto_schedule' ? 'Auto-Scheduler' : 'Manual'}).`
+          : tpl.auto_validate === 1 && closedPeriod
+            ? `Generated ${invRef} as draft (fiscal period ${closedPeriod.code} is closed).`
+            : `Generated ${invRef} as draft (${triggerMode === 'auto_schedule' ? 'Auto-Scheduler' : 'Manual'}).`;
+
+      await db
+        .prepare(
+          `INSERT INTO recurring_invoice_runs (recurring_invoice_id, recurring_ref, invoice_id, invoice_ref, scheduled_date, trigger_mode, invoice_status, amount_ttc, currency, message, executed_by)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+        .run(
+          tpl.id,
+          tpl.ref,
+          newInvId,
+          invRef,
+          tpl.next_run_date || issueDate,
+          triggerMode,
+          finalInvStatus,
+          totals.totalTtc,
+          tpl.currency || 'USD',
+          runMessage,
+          actorEmail
+        );
+
+      await db.exec('COMMIT');
+
+      await writeAuditLog(db, {
+        userId: actorId,
+        userEmail: actorEmail,
+        action: triggerMode === 'auto_schedule' ? 'AUTO_GENERATE_RECURRING_INVOICE' : 'GENERATE_RECURRING_INVOICE',
+        module: 'billing',
+        entityRef: invRef,
+        details: `${runMessage} Next cycle: ${nextRun} (${nextStatus}).`,
+        ipAddress,
+      });
+
+      const createdInv = await db.prepare('SELECT * FROM invoices WHERE id = ?').get(newInvId);
+      return {
+        invoice: createdInv,
+        nextRunDate: nextRun,
+        templateStatus: nextStatus,
+        occurrencesCount: nextCount,
+        message: runMessage,
+      };
+    } catch (err) {
+      await db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
+  router.get('/finance/recurring-invoices', authenticate, requirePermission('billing', 'read'), async (req, res) => {
+    const invoiceType = typeof req.query.invoiceType === 'string' ? req.query.invoiceType : 'all';
+    const status = typeof req.query.status === 'string' ? req.query.status : 'all';
+    const frequency = typeof req.query.frequency === 'string' ? req.query.frequency : 'all';
+    const dueOnly = req.query.dueOnly === 'true';
+    const q = typeof req.query.q === 'string' ? req.query.q : '';
+    const asOfDate = typeof req.query.asOfDate === 'string' ? req.query.asOfDate : undefined;
+
+    const data = await loadRecurringWorkspace({ invoiceType, status, frequency, dueOnly, q, asOfDate });
+    res.json(data);
+  });
+
+  router.get('/finance/recurring-invoices/export', authenticate, requirePermission('billing', 'read'), async (req, res) => {
+    const invoiceType = typeof req.query.invoiceType === 'string' ? req.query.invoiceType : 'all';
+    const status = typeof req.query.status === 'string' ? req.query.status : 'all';
+    const frequency = typeof req.query.frequency === 'string' ? req.query.frequency : 'all';
+    const q = typeof req.query.q === 'string' ? req.query.q : '';
+    const data = await loadRecurringWorkspace({ invoiceType, status, frequency, q });
+
+    const headers = [
+      'Ref',
+      'Type',
+      'Title',
+      'Counterparty',
+      'Project',
+      'Billing Cycle',
+      'Start Date',
+      'End Date',
+      'Next Run Date',
+      'Payment Terms (Days)',
+      'Currency',
+      'Total',
+      `Base Equivalent (${data.baseCurrency.code})`,
+      'Auto Schedule',
+      'Auto Validate',
+      'Occurrences',
+      'Status',
+      'Last Invoice Ref',
+    ];
+
+    const lines = [
+      headers.map(sanitizeCsvCell).join(','),
+      ...data.templates.map((t) => {
+        const rec = t as Record<string, unknown>;
+        return [
+          rec.ref,
+          rec.invoice_type,
+          rec.title,
+          rec.party_name,
+          rec.project_ref || '',
+          rec.frequency,
+          rec.start_date || '',
+          rec.end_date || '',
+          rec.next_run_date,
+          rec.due_days,
+          rec.currency,
+          Number(rec.total_ttc ?? 0).toFixed(2),
+          Number(rec.base_total_ttc ?? 0).toFixed(2),
+          Number(rec.auto_schedule) === 1 ? 'Yes' : 'No',
+          Number(rec.auto_validate) === 1 ? 'Yes' : 'No',
+          rec.max_occurrences ? `${rec.occurrences_count}/${rec.max_occurrences}` : String(rec.occurrences_count ?? 0),
+          rec.status,
+          rec.last_generated_ref || '',
+        ]
+          .map(sanitizeCsvCell)
+          .join(',');
+      }),
+    ];
+
+    res.json({
+      count: data.templates.length,
+      filename: `kscat-recurring-invoices-${new Date().toISOString().slice(0, 10)}.csv`,
+      csv: lines.join('\n'),
+    });
+  });
+
+  router.post('/finance/recurring-invoices/run-due', authenticate, requirePermission('billing', 'write'), async (req: AuthenticatedReq, res) => {
+    const { asOfDate, invoiceType = 'all' } = req.body ?? {};
+    const runDate =
+      typeof asOfDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(asOfDate)
+        ? asOfDate
+        : new Date().toISOString().slice(0, 10);
+
+    const typeFilter = invoiceType === 'customer' || invoiceType === 'supplier' ? invoiceType : null;
+    const dueTemplates = (await db
+      .prepare(
+        `SELECT *
+         FROM recurring_invoices
+         WHERE status = 'active'
+           AND COALESCE(auto_schedule, 1) = 1
+           AND next_run_date <= ?
+           ${typeFilter ? 'AND invoice_type = ?' : ''}
+         ORDER BY next_run_date ASC, id ASC`
+      )
+      .all(...(typeFilter ? [runDate, typeFilter] : [runDate]))) as Array<{
+      id: number;
+      ref: string;
+      invoice_type: 'customer' | 'supplier';
+      third_party_id: number;
+      project_id: number | null;
+      title: string;
+      frequency: string;
+      end_date: string;
+      next_run_date: string;
+      due_days: number;
+      currency: string;
+      lines_json: string;
+      auto_validate: number;
+      max_occurrences: number | null;
+      occurrences_count: number;
+      status: string;
+      notes: string;
+    }>;
+
+    const canAutoValidate = hasPermission(req.authPermissions ?? {}, 'billing', 'validate');
+    const generated: Array<{ templateRef: string; invoice: unknown; nextRunDate: string; message: string }> = [];
+    const skipped: Array<{ templateRef: string; reason: string }> = [];
+
+    for (const tpl of dueTemplates) {
+      if (tpl.max_occurrences !== null && tpl.max_occurrences > 0 && tpl.occurrences_count >= tpl.max_occurrences) {
+        await db.prepare("UPDATE recurring_invoices SET status = 'ended' WHERE id = ?").run(tpl.id);
+        skipped.push({ templateRef: tpl.ref, reason: 'Max occurrences reached; marked ended.' });
+        continue;
+      }
+      if (tpl.end_date && tpl.next_run_date > tpl.end_date) {
+        await db.prepare("UPDATE recurring_invoices SET status = 'ended' WHERE id = ?").run(tpl.id);
+        skipped.push({ templateRef: tpl.ref, reason: 'Schedule past contract end date; marked ended.' });
+        continue;
+      }
+      try {
+        const result = await executeRecurringTemplate({
+          tpl,
+          issueDate: runDate,
+          triggerMode: 'auto_schedule',
+          canAutoValidate,
+          actorEmail: req.authUser!.email,
+          actorId: req.authUser!.id,
+          ipAddress: getClientIp(req),
+        });
+        generated.push({
+          templateRef: tpl.ref,
+          invoice: result.invoice,
+          nextRunDate: result.nextRunDate,
+          message: result.message,
+        });
+      } catch (err) {
+        skipped.push({
+          templateRef: tpl.ref,
+          reason: err instanceof Error ? err.message : 'Execution failed.',
+        });
+      }
+    }
+
+    res.json({
+      runDate,
+      processedCount: generated.length,
+      skippedCount: skipped.length,
+      generated,
+      skipped,
+    });
+  });
+
   router.post('/finance/recurring-invoices', authenticate, requirePermission('billing', 'write'), async (req: AuthenticatedReq, res) => {
     const {
       invoiceType = 'customer',
@@ -6863,8 +8103,15 @@ ${txBlocks}
       projectId = null,
       title,
       frequency = 'monthly',
+      startDate,
+      endDate = '',
       nextRunDate,
+      dueDays = 30,
       currency = 'USD',
+      autoSchedule = true,
+      autoValidate = false,
+      maxOccurrences = null,
+      status = 'active',
       lines,
       notes = '',
     } = req.body ?? {};
@@ -6872,19 +8119,43 @@ ${txBlocks}
       res.status(400).json({ error: 'Third party and schedule title are required.' });
       return;
     }
+    const tpExists = await db.prepare('SELECT id FROM third_parties WHERE id = ?').get(Number(thirdPartyId));
+    if (!tpExists) {
+      res.status(404).json({ error: 'Selected counterparty was not found.' });
+      return;
+    }
     const totals = computeFinanceLinesTotals(lines);
     if (totals.sanitized.length === 0) {
       res.status(400).json({ error: 'At least one billing line item is required.' });
       return;
     }
+    const cleanFreq = (VALID_RECURRING_FREQUENCIES as readonly string[]).includes(String(frequency))
+      ? String(frequency)
+      : 'monthly';
+    const today = new Date().toISOString().slice(0, 10);
+    const cleanStart = startDate ? String(startDate).trim() : String(nextRunDate || today);
+    const cleanEnd = String(endDate ?? '').trim();
+    if (cleanStart && cleanEnd && cleanEnd < cleanStart) {
+      res.status(400).json({ error: 'End date must be on or after the schedule start date.' });
+      return;
+    }
+    const cleanNext = String(nextRunDate || cleanStart || today);
+    const cleanDueDays = Math.max(0, Math.min(365, Math.round(Number(dueDays ?? 30)) || 0));
+    const cleanMaxOcc =
+      maxOccurrences !== null && maxOccurrences !== '' && Number(maxOccurrences) > 0
+        ? Math.round(Number(maxOccurrences))
+        : null;
+    const allowAutoValidate = Boolean(autoValidate) && hasPermission(req.authPermissions ?? {}, 'billing', 'validate');
+    const cleanStatus = ['active', 'paused', 'ended'].includes(String(status)) ? String(status) : 'active';
+
     const ref = await seqRef('recurring_invoices', 'REC');
     const cleanType = invoiceType === 'supplier' ? 'supplier' : 'customer';
-    const cleanFreq = ['monthly', 'quarterly', 'annual'].includes(frequency) ? frequency : 'monthly';
     const cleanProj = projectId !== null && projectId !== '' && Number(projectId) > 0 ? Number(projectId) : null;
     const info = await db
       .prepare(
-        `INSERT INTO recurring_invoices (ref, invoice_type, third_party_id, project_id, title, frequency, next_run_date, currency, lines_json, total_ttc, status, notes, created_by)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)`
+        `INSERT INTO recurring_invoices
+         (ref, invoice_type, third_party_id, project_id, title, frequency, start_date, end_date, next_run_date, due_days, currency, lines_json, subtotal_ht, tax_total, total_ttc, auto_schedule, auto_validate, max_occurrences, status, notes, created_by)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         ref,
@@ -6893,10 +8164,19 @@ ${txBlocks}
         cleanProj,
         String(title).trim(),
         cleanFreq,
-        String(nextRunDate || new Date().toISOString().slice(0, 10)),
+        cleanStart,
+        cleanEnd,
+        cleanNext,
+        cleanDueDays,
         String(currency || 'USD').trim().toUpperCase().slice(0, 8),
         JSON.stringify(totals.sanitized),
+        totals.subtotalHt,
+        totals.taxTotal,
         totals.totalTtc,
+        autoSchedule ? 1 : 0,
+        allowAutoValidate ? 1 : 0,
+        cleanMaxOcc,
+        cleanStatus,
         String(notes).trim(),
         req.authUser!.email
       );
@@ -6906,7 +8186,7 @@ ${txBlocks}
       action: 'CREATE_RECURRING_INVOICE',
       module: 'billing',
       entityRef: ref,
-      details: `Created recurring ${cleanFreq} template ${ref}: ${title}`,
+      details: `Created recurring ${cleanFreq} template ${ref}: ${String(title).trim()}`,
       ipAddress: getClientIp(req),
     });
     res.status(201).json(await db.prepare('SELECT * FROM recurring_invoices WHERE id = ?').get(info.lastInsertRowid));
@@ -6915,13 +8195,30 @@ ${txBlocks}
   router.put('/finance/recurring-invoices/:id', authenticate, requirePermission('billing', 'write'), async (req: AuthenticatedReq, res) => {
     const id = Number(req.params.id);
     const existing = (await db.prepare('SELECT * FROM recurring_invoices WHERE id = ?').get(id)) as
-      | { id: number; ref: string; project_id: number | null }
+      | { id: number; ref: string; project_id: number | null; start_date: string; end_date: string; max_occurrences: number | null }
       | undefined;
     if (!existing) {
       res.status(404).json({ error: 'Recurring template not found.' });
       return;
     }
-    const { invoiceType, thirdPartyId, projectId, title, frequency, nextRunDate, currency, lines, status, notes } = req.body ?? {};
+    const {
+      invoiceType,
+      thirdPartyId,
+      projectId,
+      title,
+      frequency,
+      startDate,
+      endDate,
+      nextRunDate,
+      dueDays,
+      currency,
+      lines,
+      autoSchedule,
+      autoValidate,
+      maxOccurrences,
+      status,
+      notes,
+    } = req.body ?? {};
     const totals = Array.isArray(lines) && lines.length > 0 ? computeFinanceLinesTotals(lines) : null;
     const nextProj =
       projectId === undefined
@@ -6929,6 +8226,29 @@ ${txBlocks}
         : projectId === null || projectId === '' || Number(projectId) <= 0
           ? null
           : Number(projectId);
+    const nextStart = startDate !== undefined ? String(startDate).trim() : existing.start_date;
+    const nextEnd = endDate !== undefined ? String(endDate).trim() : existing.end_date;
+    if (nextStart && nextEnd && nextEnd < nextStart) {
+      res.status(400).json({ error: 'End date must be on or after the schedule start date.' });
+      return;
+    }
+    const nextDueDays =
+      dueDays !== undefined && Number.isFinite(Number(dueDays))
+        ? Math.max(0, Math.min(365, Math.round(Number(dueDays))))
+        : null;
+    const nextMaxOcc =
+      maxOccurrences === undefined
+        ? existing.max_occurrences
+        : maxOccurrences === null || maxOccurrences === '' || Number(maxOccurrences) <= 0
+          ? null
+          : Math.round(Number(maxOccurrences));
+    const nextAutoValidate =
+      autoValidate === undefined
+        ? null
+        : Boolean(autoValidate) && hasPermission(req.authPermissions ?? {}, 'billing', 'validate')
+          ? 1
+          : 0;
+
     await db
       .prepare(
         `UPDATE recurring_invoices
@@ -6937,10 +8257,18 @@ ${txBlocks}
              project_id = ?,
              title = COALESCE(?, title),
              frequency = COALESCE(?, frequency),
+             start_date = COALESCE(?, start_date),
+             end_date = COALESCE(?, end_date),
              next_run_date = COALESCE(?, next_run_date),
+             due_days = COALESCE(?, due_days),
              currency = COALESCE(?, currency),
              lines_json = COALESCE(?, lines_json),
+             subtotal_ht = COALESCE(?, subtotal_ht),
+             tax_total = COALESCE(?, tax_total),
              total_ttc = COALESCE(?, total_ttc),
+             auto_schedule = COALESCE(?, auto_schedule),
+             auto_validate = COALESCE(?, auto_validate),
+             max_occurrences = ?,
              status = COALESCE(?, status),
              notes = COALESCE(?, notes)
          WHERE id = ?`
@@ -6950,12 +8278,20 @@ ${txBlocks}
         thirdPartyId !== undefined ? Number(thirdPartyId) : null,
         nextProj,
         title ? String(title).trim() : null,
-        ['monthly', 'quarterly', 'annual'].includes(frequency) ? frequency : null,
+        (VALID_RECURRING_FREQUENCIES as readonly string[]).includes(String(frequency)) ? String(frequency) : null,
+        startDate !== undefined ? nextStart : null,
+        endDate !== undefined ? nextEnd : null,
         nextRunDate ? String(nextRunDate) : null,
+        nextDueDays,
         currency ? String(currency).trim().toUpperCase().slice(0, 8) : null,
         totals ? JSON.stringify(totals.sanitized) : null,
+        totals ? totals.subtotalHt : null,
+        totals ? totals.taxTotal : null,
         totals ? totals.totalTtc : null,
-        ['active', 'paused', 'ended'].includes(status) ? status : null,
+        autoSchedule === undefined ? null : autoSchedule ? 1 : 0,
+        nextAutoValidate,
+        nextMaxOcc,
+        ['active', 'paused', 'ended'].includes(String(status)) ? String(status) : null,
         notes !== undefined ? String(notes).trim() : null,
         id
       );
@@ -6981,10 +8317,16 @@ ${txBlocks}
           third_party_id: number;
           project_id: number | null;
           title: string;
-          frequency: 'monthly' | 'quarterly' | 'annual';
+          frequency: string;
+          end_date: string;
           next_run_date: string;
+          due_days: number;
           currency: string;
           lines_json: string;
+          auto_validate: number;
+          max_occurrences: number | null;
+          occurrences_count: number;
+          status: string;
           notes: string;
         }
       | undefined;
@@ -6992,61 +8334,29 @@ ${txBlocks}
       res.status(404).json({ error: 'Recurring template not found.' });
       return;
     }
-    const parsedLines = JSON.parse(tpl.lines_json || '[]');
-    const totals = computeFinanceLinesTotals(parsedLines);
-    const issueDate = new Date().toISOString().slice(0, 10);
-    let fxRate = 1;
-    try {
-      const resolved = await currencyService.resolveExchangeRate(tpl.currency || 'USD', { txDate: issueDate });
-      fxRate = resolved.exchangeRate;
-    } catch {
-      fxRate = 1;
+    if (tpl.status === 'ended') {
+      res.status(400).json({ error: `Recurring schedule ${tpl.ref} has ended. Reactivate or extend it before generating.` });
+      return;
     }
-    const prefix = tpl.invoice_type === 'supplier' ? 'SI' : 'IN';
-    const invRef = await nextSequenceRef('invoices', prefix);
-    const dueDate = new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10);
-    const nextRun = advanceRecurringDate(tpl.next_run_date || issueDate, tpl.frequency);
+    const { issueDate } = req.body ?? {};
+    const effectiveIssueDate =
+      typeof issueDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(issueDate)
+        ? issueDate
+        : new Date().toISOString().slice(0, 10);
 
-    await db.exec('BEGIN');
     try {
-      const info = await db
-        .prepare(
-          `INSERT INTO invoices (ref, invoice_type, invoice_kind, third_party_id, project_id, currency, exchange_rate, source_ref, issue_date, due_date, status, lines_json, subtotal_ht, tax_total, total_ttc, amount_paid, notes, created_by)
-           VALUES (?, ?, 'standard', ?, ?, ?, ?, ?, ?, ?, 'draft', ?, ?, ?, ?, 0, ?, ?)`
-        )
-        .run(
-          invRef,
-          tpl.invoice_type,
-          tpl.third_party_id,
-          tpl.project_id ?? null,
-          tpl.currency || 'USD',
-          fxRate,
-          tpl.ref,
-          issueDate,
-          dueDate,
-          JSON.stringify(totals.sanitized),
-          totals.subtotalHt,
-          totals.taxTotal,
-          totals.totalTtc,
-          `${tpl.title}${tpl.notes ? ` — ${tpl.notes}` : ''}`,
-          req.authUser!.email
-        );
-      await db
-        .prepare(`UPDATE recurring_invoices SET last_generated_ref = ?, next_run_date = ? WHERE id = ?`)
-        .run(invRef, nextRun, id);
-      await db.exec('COMMIT');
-      await writeAuditLog(db, {
-        userId: req.authUser!.id,
-        userEmail: req.authUser!.email,
-        action: 'GENERATE_RECURRING_INVOICE',
-        module: 'billing',
-        entityRef: invRef,
-        details: `Generated ${invRef} from recurring template ${tpl.ref} (next run ${nextRun})`,
+      const canAutoValidate = hasPermission(req.authPermissions ?? {}, 'billing', 'validate');
+      const result = await executeRecurringTemplate({
+        tpl,
+        issueDate: effectiveIssueDate,
+        triggerMode: 'manual',
+        canAutoValidate,
+        actorEmail: req.authUser!.email,
+        actorId: req.authUser!.id,
         ipAddress: getClientIp(req),
       });
-      res.status(201).json({ invoice: await db.prepare('SELECT * FROM invoices WHERE id = ?').get(info.lastInsertRowid), nextRunDate: nextRun });
+      res.status(201).json(result);
     } catch (err) {
-      await db.exec('ROLLBACK');
       res.status(500).json({ error: err instanceof Error ? err.message : 'Unable to generate invoice.' });
     }
   });
@@ -7060,6 +8370,7 @@ ${txBlocks}
       res.status(404).json({ error: 'Recurring template not found.' });
       return;
     }
+    await db.prepare('DELETE FROM recurring_invoice_runs WHERE recurring_invoice_id = ?').run(id);
     await db.prepare('DELETE FROM recurring_invoices WHERE id = ?').run(id);
     await writeAuditLog(db, {
       userId: req.authUser!.id,
@@ -7872,6 +9183,735 @@ END:VEVENT`
     votes[String(option)] = (votes[String(option)] ?? 0) + 1;
     (await db.prepare('UPDATE surveys SET votes_json = ? WHERE id = ?').run(JSON.stringify(votes), id));
     res.json((await db.prepare('SELECT * FROM surveys WHERE id = ?').get(id)));
+  });
+
+  // ========================
+  // EVENT GUEST FORM BUILDER & GUEST DATA COLLECTION
+  // ========================
+  function sanitizeSlug(raw: string): string {
+    const cleaned = String(raw || '')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 48);
+    return cleaned || 'event-form';
+  }
+
+  async function allocateUniqueFormSlug(base: string): Promise<string> {
+    const clean = sanitizeSlug(base);
+    const existing = await db.prepare('SELECT id FROM event_guest_forms WHERE slug = ?').get(clean);
+    if (!existing) return clean;
+    for (let i = 2; i < 50; i += 1) {
+      const candidate = `${clean}-${i}`;
+      const hit = await db.prepare('SELECT id FROM event_guest_forms WHERE slug = ?').get(candidate);
+      if (!hit) return candidate;
+    }
+    return `${clean}-${crypto.randomBytes(3).toString('hex')}`;
+  }
+
+  type GuestFormFieldInput = {
+    id?: unknown;
+    key?: unknown;
+    label?: unknown;
+    type?: unknown;
+    required?: unknown;
+    placeholder?: unknown;
+    options?: unknown;
+    tall?: unknown;
+  };
+
+  function normalizeGuestFormFields(rawFields: unknown): Array<{
+    id: string;
+    key: string;
+    label: string;
+    type: 'text' | 'date' | 'tel' | 'email' | 'textarea' | 'select';
+    required: boolean;
+    placeholder: string;
+    options?: string[];
+    tall: boolean;
+  }> {
+    if (!Array.isArray(rawFields) || rawFields.length === 0) {
+      return DEFAULT_GUEST_FORM_FIELDS.map((f) => ({ ...f, type: f.type as 'text' | 'date' | 'tel' | 'email' | 'textarea' | 'select' }));
+    }
+    const allowedTypes = new Set(['text', 'date', 'tel', 'email', 'textarea', 'select']);
+    const usedKeys = new Set<string>();
+    const normalized: Array<{
+      id: string;
+      key: string;
+      label: string;
+      type: 'text' | 'date' | 'tel' | 'email' | 'textarea' | 'select';
+      required: boolean;
+      placeholder: string;
+      options?: string[];
+      tall: boolean;
+    }> = [];
+
+    for (let i = 0; i < rawFields.length; i += 1) {
+      const f = (rawFields[i] ?? {}) as GuestFormFieldInput;
+      const label = String(f.label ?? '').trim();
+      if (!label) continue;
+      let baseKey = String(f.key ?? label)
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '_')
+        .replace(/^_+|_+$/g, '');
+      if (!baseKey) baseKey = `field_${i + 1}`;
+      let uniqueKey = baseKey;
+      let suffix = 2;
+      while (usedKeys.has(uniqueKey)) {
+        uniqueKey = `${baseKey}_${suffix}`;
+        suffix += 1;
+      }
+      usedKeys.add(uniqueKey);
+      const rawType = String(f.type ?? 'text').toLowerCase();
+      const fieldType = (allowedTypes.has(rawType) ? rawType : 'text') as
+        | 'text'
+        | 'date'
+        | 'tel'
+        | 'email'
+        | 'textarea'
+        | 'select';
+      const options = Array.isArray(f.options)
+        ? f.options.map((o) => String(o).trim()).filter(Boolean)
+        : undefined;
+      normalized.push({
+        id: String(f.id ?? `fld_${uniqueKey}`).trim() || `fld_${uniqueKey}`,
+        key: uniqueKey,
+        label,
+        type: fieldType,
+        required: Boolean(f.required),
+        placeholder: String(f.placeholder ?? '').trim(),
+        ...(fieldType === 'select' ? { options: options && options.length > 0 ? options : ['Option 1', 'Option 2'] } : {}),
+        tall: Boolean(f.tall || fieldType === 'textarea'),
+      });
+    }
+    return normalized.length > 0
+      ? normalized
+      : DEFAULT_GUEST_FORM_FIELDS.map((f) => ({ ...f, type: f.type as 'text' | 'date' | 'tel' | 'email' | 'textarea' | 'select' }));
+  }
+
+  function extractStandardGuestColumns(responses: Record<string, unknown>) {
+    const str = (key: string) => String(responses[key] ?? '').trim();
+    const submittedDate = str('date') || new Date().toISOString().slice(0, 10);
+    const companyName = str('company_name') || str('company');
+    const lastName = str('last_name');
+    const firstName = str('first_name');
+    const contactNo = str('contact_no') || str('phone') || str('mobile');
+    const email = str('email');
+    const position = str('position') || str('job_title');
+    const contactPerson = str('contact_person') || str('contact_person_in_kscat');
+    const interestNotes = str('interest_notes') || str('interest_in_products_discussion') || str('notes');
+    return {
+      submittedDate,
+      companyName,
+      lastName,
+      firstName,
+      contactNo,
+      email,
+      position,
+      contactPerson,
+      interestNotes,
+    };
+  }
+
+  router.get('/event-guest-forms', authenticate, requirePermission('projects', 'read'), async (_req, res) => {
+    const forms = await db
+      .prepare(
+        `SELECT f.*,
+                oe.title AS org_event_title,
+                oe.ref AS org_event_ref,
+                (SELECT COUNT(*) FROM event_guest_submissions s WHERE s.form_id = f.id) AS submission_count
+         FROM event_guest_forms f
+         LEFT JOIN org_events oe ON oe.id = f.org_event_id
+         ORDER BY f.id DESC`
+      )
+      .all();
+    const submissions = await db
+      .prepare(
+        `SELECT s.*,
+                f.event_name,
+                f.event_date_display,
+                tp.ref AS converted_party_ref,
+                tp.name AS converted_party_name
+         FROM event_guest_submissions s
+         JOIN event_guest_forms f ON f.id = s.form_id
+         LEFT JOIN third_parties tp ON tp.id = s.converted_party_id
+         ORDER BY s.id DESC`
+      )
+      .all();
+    res.json({ forms, submissions });
+  });
+
+  router.post('/event-guest-forms', authenticate, requirePermission('projects', 'write'), async (req: AuthenticatedReq, res) => {
+    const {
+      orgEventId = null,
+      eventName,
+      eventDateDisplay = '',
+      eventStartDate = '',
+      eventEndDate = '',
+      venue = '',
+      sheetTitle = 'CLIENT INFORMATION SHEET',
+      companySubtitle = 'KS CROSS ASIA TECHNOLOGIES INC.',
+      showLogo = true,
+      titleColor = '#EAB308',
+      dateColor = '#1D4ED8',
+      fields,
+      status = 'active',
+    } = req.body ?? {};
+
+    const cleanName = String(eventName ?? '').trim();
+    if (!cleanName) {
+      res.status(400).json({ error: 'Event name is required.' });
+      return;
+    }
+    const cleanDateDisplay = String(eventDateDisplay ?? '').trim() || cleanName;
+    const cleanFields = normalizeGuestFormFields(fields);
+    const ref = await seqRef('event_guest_forms', 'EGF');
+    const slug = await allocateUniqueFormSlug(`${cleanName}-${cleanDateDisplay}`);
+    const parsedOrgId = orgEventId ? Number(orgEventId) : null;
+
+    const info = await db
+      .prepare(
+        `INSERT INTO event_guest_forms
+         (ref, slug, org_event_id, event_name, event_date_display, event_start_date, event_end_date, venue,
+          sheet_title, company_subtitle, show_logo, title_color, date_color, fields_json, status, created_by)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        ref,
+        slug,
+        parsedOrgId && Number.isFinite(parsedOrgId) ? parsedOrgId : null,
+        cleanName,
+        cleanDateDisplay,
+        String(eventStartDate ?? '').trim(),
+        String(eventEndDate ?? '').trim(),
+        String(venue ?? '').trim(),
+        String(sheetTitle ?? 'CLIENT INFORMATION SHEET').trim() || 'CLIENT INFORMATION SHEET',
+        String(companySubtitle ?? '').trim(),
+        showLogo ? 1 : 0,
+        /^#[0-9a-fA-F]{6}$/.test(String(titleColor)) ? String(titleColor) : '#EAB308',
+        /^#[0-9a-fA-F]{6}$/.test(String(dateColor)) ? String(dateColor) : '#1D4ED8',
+        JSON.stringify(cleanFields),
+        status === 'archived' ? 'archived' : 'active',
+        req.authUser!.email
+      );
+
+    await writeAuditLog(db, {
+      userId: req.authUser!.id,
+      userEmail: req.authUser!.email,
+      action: 'CREATE_EVENT_GUEST_FORM',
+      module: 'projects',
+      entityRef: ref,
+      details: `Created guest collection form "${cleanName}" (${cleanDateDisplay})`,
+      ipAddress: getClientIp(req),
+    });
+
+    const created = await db
+      .prepare(
+        `SELECT f.*, oe.title AS org_event_title, oe.ref AS org_event_ref, 0 AS submission_count
+         FROM event_guest_forms f
+         LEFT JOIN org_events oe ON oe.id = f.org_event_id
+         WHERE f.id = ?`
+      )
+      .get(info.lastInsertRowid);
+    res.status(201).json(created);
+  });
+
+  router.put('/event-guest-forms/:id', authenticate, requirePermission('projects', 'write'), async (req: AuthenticatedReq, res) => {
+    const id = Number(req.params.id);
+    const existing = (await db.prepare('SELECT * FROM event_guest_forms WHERE id = ?').get(id)) as
+      | { id: number; ref: string; event_name: string }
+      | undefined;
+    if (!existing) {
+      res.status(404).json({ error: 'Event guest form not found.' });
+      return;
+    }
+    const {
+      orgEventId,
+      eventName,
+      eventDateDisplay,
+      eventStartDate,
+      eventEndDate,
+      venue,
+      sheetTitle,
+      companySubtitle,
+      showLogo,
+      titleColor,
+      dateColor,
+      fields,
+      status,
+    } = req.body ?? {};
+
+    const nextFieldsJson = fields !== undefined ? JSON.stringify(normalizeGuestFormFields(fields)) : null;
+    const nextOrgId = orgEventId === undefined ? undefined : orgEventId ? Number(orgEventId) : null;
+
+    await db
+      .prepare(
+        `UPDATE event_guest_forms
+         SET org_event_id = ${nextOrgId === undefined ? 'org_event_id' : '?'},
+             event_name = COALESCE(?, event_name),
+             event_date_display = COALESCE(?, event_date_display),
+             event_start_date = COALESCE(?, event_start_date),
+             event_end_date = COALESCE(?, event_end_date),
+             venue = COALESCE(?, venue),
+             sheet_title = COALESCE(?, sheet_title),
+             company_subtitle = COALESCE(?, company_subtitle),
+             show_logo = COALESCE(?, show_logo),
+             title_color = COALESCE(?, title_color),
+             date_color = COALESCE(?, date_color),
+             fields_json = COALESCE(?, fields_json),
+             status = COALESCE(?, status),
+             updated_at = datetime('now')
+         WHERE id = ?`
+      )
+      .run(
+        ...(nextOrgId === undefined ? [] : [nextOrgId]),
+        eventName !== undefined && String(eventName).trim() ? String(eventName).trim() : null,
+        eventDateDisplay !== undefined && String(eventDateDisplay).trim() ? String(eventDateDisplay).trim() : null,
+        eventStartDate !== undefined ? String(eventStartDate).trim() : null,
+        eventEndDate !== undefined ? String(eventEndDate).trim() : null,
+        venue !== undefined ? String(venue).trim() : null,
+        sheetTitle !== undefined && String(sheetTitle).trim() ? String(sheetTitle).trim() : null,
+        companySubtitle !== undefined ? String(companySubtitle).trim() : null,
+        showLogo !== undefined ? (showLogo ? 1 : 0) : null,
+        titleColor && /^#[0-9a-fA-F]{6}$/.test(String(titleColor)) ? String(titleColor) : null,
+        dateColor && /^#[0-9a-fA-F]{6}$/.test(String(dateColor)) ? String(dateColor) : null,
+        nextFieldsJson,
+        status === 'active' || status === 'archived' ? status : null,
+        id
+      );
+
+    await writeAuditLog(db, {
+      userId: req.authUser!.id,
+      userEmail: req.authUser!.email,
+      action: 'UPDATE_EVENT_GUEST_FORM',
+      module: 'projects',
+      entityRef: existing.ref,
+      details: `Updated guest collection form ${existing.ref}`,
+      ipAddress: getClientIp(req),
+    });
+
+    const updated = await db
+      .prepare(
+        `SELECT f.*,
+                oe.title AS org_event_title,
+                oe.ref AS org_event_ref,
+                (SELECT COUNT(*) FROM event_guest_submissions s WHERE s.form_id = f.id) AS submission_count
+         FROM event_guest_forms f
+         LEFT JOIN org_events oe ON oe.id = f.org_event_id
+         WHERE f.id = ?`
+      )
+      .get(id);
+    res.json(updated);
+  });
+
+  router.post('/event-guest-forms/:id/duplicate', authenticate, requirePermission('projects', 'write'), async (req: AuthenticatedReq, res) => {
+    const id = Number(req.params.id);
+    const source = (await db.prepare('SELECT * FROM event_guest_forms WHERE id = ?').get(id)) as
+      | Record<string, unknown>
+      | undefined;
+    if (!source) {
+      res.status(404).json({ error: 'Source guest form not found.' });
+      return;
+    }
+    const { eventName, eventDateDisplay, venue } = req.body ?? {};
+    const nextName = String(eventName ?? `${String(source.event_name)} (Copy)`).trim();
+    const nextDateDisplay = String(eventDateDisplay ?? source.event_date_display).trim();
+    const ref = await seqRef('event_guest_forms', 'EGF');
+    const slug = await allocateUniqueFormSlug(`${nextName}-${nextDateDisplay}`);
+
+    const info = await db
+      .prepare(
+        `INSERT INTO event_guest_forms
+         (ref, slug, org_event_id, event_name, event_date_display, event_start_date, event_end_date, venue,
+          sheet_title, company_subtitle, show_logo, title_color, date_color, fields_json, status, created_by)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?)`
+      )
+      .run(
+        ref,
+        slug,
+        null,
+        nextName,
+        nextDateDisplay,
+        String(source.event_start_date ?? ''),
+        String(source.event_end_date ?? ''),
+        String(venue ?? source.venue ?? ''),
+        String(source.sheet_title ?? 'CLIENT INFORMATION SHEET'),
+        String(source.company_subtitle ?? 'KS CROSS ASIA TECHNOLOGIES INC.'),
+        Number(source.show_logo ?? 1),
+        String(source.title_color ?? '#EAB308'),
+        String(source.date_color ?? '#1D4ED8'),
+        String(source.fields_json ?? JSON.stringify(DEFAULT_GUEST_FORM_FIELDS)),
+        req.authUser!.email
+      );
+
+    await writeAuditLog(db, {
+      userId: req.authUser!.id,
+      userEmail: req.authUser!.email,
+      action: 'DUPLICATE_EVENT_GUEST_FORM',
+      module: 'projects',
+      entityRef: ref,
+      details: `Duplicated ${String(source.ref)} as "${nextName}"`,
+      ipAddress: getClientIp(req),
+    });
+
+    const created = await db
+      .prepare(
+        `SELECT f.*, oe.title AS org_event_title, oe.ref AS org_event_ref, 0 AS submission_count
+         FROM event_guest_forms f
+         LEFT JOIN org_events oe ON oe.id = f.org_event_id
+         WHERE f.id = ?`
+      )
+      .get(info.lastInsertRowid);
+    res.status(201).json(created);
+  });
+
+  router.delete('/event-guest-forms/:id', authenticate, requirePermission('projects', 'delete'), async (req: AuthenticatedReq, res) => {
+    const id = Number(req.params.id);
+    const existing = (await db.prepare('SELECT ref, event_name FROM event_guest_forms WHERE id = ?').get(id)) as
+      | { ref: string; event_name: string }
+      | undefined;
+    if (!existing) {
+      res.status(404).json({ error: 'Event guest form not found.' });
+      return;
+    }
+    await db.prepare('DELETE FROM event_guest_forms WHERE id = ?').run(id);
+    await writeAuditLog(db, {
+      userId: req.authUser!.id,
+      userEmail: req.authUser!.email,
+      action: 'DELETE_EVENT_GUEST_FORM',
+      module: 'projects',
+      entityRef: existing.ref,
+      details: `Deleted event guest form ${existing.event_name}`,
+      ipAddress: getClientIp(req),
+      severity: 'warning',
+    });
+    res.json({ ok: true });
+  });
+
+  router.post('/event-guest-forms/:id/submissions', authenticate, requirePermission('projects', 'write'), async (req: AuthenticatedReq, res) => {
+    const formId = Number(req.params.id);
+    const form = (await db.prepare('SELECT id, ref, event_name, fields_json, status FROM event_guest_forms WHERE id = ?').get(formId)) as
+      | { id: number; ref: string; event_name: string; fields_json: string; status: string }
+      | undefined;
+    if (!form) {
+      res.status(404).json({ error: 'Event guest form not found.' });
+      return;
+    }
+    const { responses = {}, source = 'staff_entry' } = req.body ?? {};
+    const fields = normalizeGuestFormFields(JSON.parse(form.fields_json || '[]'));
+    const respObj: Record<string, string> = {};
+    for (const fld of fields) {
+      const val = String((responses as Record<string, unknown>)[fld.key] ?? '').trim();
+      if (fld.required && !val) {
+        res.status(400).json({ error: `${fld.label} is required.` });
+        return;
+      }
+      respObj[fld.key] = val;
+    }
+    for (const [k, v] of Object.entries((responses as Record<string, unknown>) || {})) {
+      if (!(k in respObj)) {
+        respObj[k] = String(v ?? '').trim();
+      }
+    }
+
+    const cols = extractStandardGuestColumns(respObj);
+    const ref = await seqRef('event_guest_submissions', 'GST');
+    const info = await db
+      .prepare(
+        `INSERT INTO event_guest_submissions
+         (ref, form_id, submitted_date, company_name, last_name, first_name, contact_no, email, position, contact_person, interest_notes, responses_json, lead_status, source, created_by)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'new', ?, ?)`
+      )
+      .run(
+        ref,
+        formId,
+        cols.submittedDate,
+        cols.companyName,
+        cols.lastName,
+        cols.firstName,
+        cols.contactNo,
+        cols.email,
+        cols.position,
+        cols.contactPerson,
+        cols.interestNotes,
+        JSON.stringify(respObj),
+        source === 'public_kiosk' ? 'public_kiosk' : 'staff_entry',
+        req.authUser!.email
+      );
+
+    const created = await db
+      .prepare(
+        `SELECT s.*, f.event_name, f.event_date_display, tp.ref AS converted_party_ref, tp.name AS converted_party_name
+         FROM event_guest_submissions s
+         JOIN event_guest_forms f ON f.id = s.form_id
+         LEFT JOIN third_parties tp ON tp.id = s.converted_party_id
+         WHERE s.id = ?`
+      )
+      .get(info.lastInsertRowid);
+    res.status(201).json(created);
+  });
+
+  router.put('/event-guest-submissions/:id', authenticate, requirePermission('projects', 'write'), async (req: AuthenticatedReq, res) => {
+    const id = Number(req.params.id);
+    const existing = (await db.prepare('SELECT id, ref, lead_status FROM event_guest_submissions WHERE id = ?').get(id)) as
+      | { id: number; ref: string; lead_status: string }
+      | undefined;
+    if (!existing) {
+      res.status(404).json({ error: 'Guest submission not found.' });
+      return;
+    }
+    const { leadStatus, responses } = req.body ?? {};
+    const validStatus = ['new', 'contacted', 'qualified', 'converted_crm', 'archived'].includes(String(leadStatus))
+      ? String(leadStatus)
+      : null;
+
+    if (responses && typeof responses === 'object') {
+      const respObj: Record<string, string> = {};
+      for (const [k, v] of Object.entries(responses as Record<string, unknown>)) {
+        respObj[k] = String(v ?? '').trim();
+      }
+      const cols = extractStandardGuestColumns(respObj);
+      await db
+        .prepare(
+          `UPDATE event_guest_submissions
+           SET submitted_date = ?,
+               company_name = ?,
+               last_name = ?,
+               first_name = ?,
+               contact_no = ?,
+               email = ?,
+               position = ?,
+               contact_person = ?,
+               interest_notes = ?,
+               responses_json = ?,
+               lead_status = COALESCE(?, lead_status)
+           WHERE id = ?`
+        )
+        .run(
+          cols.submittedDate,
+          cols.companyName,
+          cols.lastName,
+          cols.firstName,
+          cols.contactNo,
+          cols.email,
+          cols.position,
+          cols.contactPerson,
+          cols.interestNotes,
+          JSON.stringify(respObj),
+          validStatus,
+          id
+        );
+    } else if (validStatus) {
+      await db.prepare('UPDATE event_guest_submissions SET lead_status = ? WHERE id = ?').run(validStatus, id);
+    }
+
+    const updated = await db
+      .prepare(
+        `SELECT s.*, f.event_name, f.event_date_display, tp.ref AS converted_party_ref, tp.name AS converted_party_name
+         FROM event_guest_submissions s
+         JOIN event_guest_forms f ON f.id = s.form_id
+         LEFT JOIN third_parties tp ON tp.id = s.converted_party_id
+         WHERE s.id = ?`
+      )
+      .get(id);
+    res.json(updated);
+  });
+
+  router.post('/event-guest-submissions/:id/convert-crm', authenticate, requirePermission('projects', 'write'), async (req: AuthenticatedReq, res) => {
+    if (!hasPermission(req.authPermissions ?? {}, 'crm', 'write')) {
+      res.status(403).json({ error: 'CRM write permission is required to convert guest leads into Third Parties.' });
+      return;
+    }
+    const id = Number(req.params.id);
+    const sub = (await db
+      .prepare(
+        `SELECT s.*, f.event_name, f.event_date_display
+         FROM event_guest_submissions s
+         JOIN event_guest_forms f ON f.id = s.form_id
+         WHERE s.id = ?`
+      )
+      .get(id)) as
+      | {
+          id: number;
+          ref: string;
+          company_name: string;
+          last_name: string;
+          first_name: string;
+          contact_no: string;
+          email: string;
+          position: string;
+          contact_person: string;
+          interest_notes: string;
+          converted_party_id: number | null;
+          event_name: string;
+          event_date_display: string;
+        }
+      | undefined;
+    if (!sub) {
+      res.status(404).json({ error: 'Guest submission not found.' });
+      return;
+    }
+    if (sub.converted_party_id) {
+      const existingParty = await db.prepare('SELECT id, ref, name FROM third_parties WHERE id = ?').get(sub.converted_party_id);
+      if (existingParty) {
+        res.json({ ok: true, alreadyConverted: true, party: existingParty });
+        return;
+      }
+    }
+
+    const fullName = [sub.first_name, sub.last_name].filter(Boolean).join(' ').trim();
+    const companyTitle = sub.company_name.trim() || fullName || `Event Guest ${sub.ref}`;
+
+    let party = (await db
+      .prepare('SELECT id, ref, name FROM third_parties WHERE LOWER(name) = LOWER(?) LIMIT 1')
+      .get(companyTitle)) as { id: number; ref: string; name: string } | undefined;
+
+    if (!party) {
+      const tpRef = await seqRef('third_parties', 'CU');
+      const tpInfo = await db
+        .prepare(
+          `INSERT INTO third_parties (ref, name, party_type, email, phone, status, notes)
+           VALUES (?, ?, 'prospect', ?, ?, 'active', ?)`
+        )
+        .run(
+          tpRef,
+          companyTitle,
+          sub.email,
+          sub.contact_no,
+          `Event lead from ${sub.event_name} (${sub.event_date_display}). KSCAT Contact: ${sub.contact_person || 'N/A'}. Interest: ${sub.interest_notes || 'N/A'}`
+        );
+      party = { id: Number(tpInfo.lastInsertRowid), ref: tpRef, name: companyTitle };
+    }
+
+    if (sub.first_name || sub.last_name) {
+      const firstName = sub.first_name || sub.last_name;
+      const lastName = sub.last_name || '-';
+      const existingContact = await db
+        .prepare(
+          `SELECT id FROM contacts WHERE third_party_id = ? AND LOWER(first_name) = LOWER(?) AND LOWER(last_name) = LOWER(?) LIMIT 1`
+        )
+        .get(party.id, firstName, lastName);
+      if (!existingContact) {
+        await db
+          .prepare(
+            `INSERT INTO contacts (third_party_id, first_name, last_name, job_title, email, phone, is_primary)
+             VALUES (?, ?, ?, ?, ?, ?, 1)`
+          )
+          .run(party.id, firstName, lastName, sub.position, sub.email, sub.contact_no);
+      }
+    }
+
+    await db
+      .prepare(`UPDATE event_guest_submissions SET lead_status = 'converted_crm', converted_party_id = ? WHERE id = ?`)
+      .run(party.id, id);
+
+    await writeAuditLog(db, {
+      userId: req.authUser!.id,
+      userEmail: req.authUser!.email,
+      action: 'CONVERT_EVENT_GUEST_TO_CRM',
+      module: 'crm',
+      entityRef: party.ref,
+      details: `Converted event guest ${sub.ref} (${companyTitle}) from ${sub.event_name} into CRM prospect ${party.ref}`,
+      ipAddress: getClientIp(req),
+    });
+
+    const updated = await db
+      .prepare(
+        `SELECT s.*, f.event_name, f.event_date_display, tp.ref AS converted_party_ref, tp.name AS converted_party_name
+         FROM event_guest_submissions s
+         JOIN event_guest_forms f ON f.id = s.form_id
+         LEFT JOIN third_parties tp ON tp.id = s.converted_party_id
+         WHERE s.id = ?`
+      )
+      .get(id);
+    res.json({ ok: true, party, submission: updated });
+  });
+
+  router.delete('/event-guest-submissions/:id', authenticate, requirePermission('projects', 'delete'), async (req: AuthenticatedReq, res) => {
+    const id = Number(req.params.id);
+    const existing = (await db.prepare('SELECT ref, company_name FROM event_guest_submissions WHERE id = ?').get(id)) as
+      | { ref: string; company_name: string }
+      | undefined;
+    if (!existing) {
+      res.status(404).json({ error: 'Guest submission not found.' });
+      return;
+    }
+    await db.prepare('DELETE FROM event_guest_submissions WHERE id = ?').run(id);
+    await writeAuditLog(db, {
+      userId: req.authUser!.id,
+      userEmail: req.authUser!.email,
+      action: 'DELETE_EVENT_GUEST_SUBMISSION',
+      module: 'projects',
+      entityRef: existing.ref,
+      details: `Deleted guest submission ${existing.ref} (${existing.company_name})`,
+      ipAddress: getClientIp(req),
+      severity: 'warning',
+    });
+    res.json({ ok: true });
+  });
+
+  // Public Event Guest Form Kiosk endpoints (no login required for booth tablets/QR links)
+  router.get('/public/guest-forms/:slug', async (req, res) => {
+    const slug = String(req.params.slug ?? '').trim().toLowerCase();
+    const form = await db
+      .prepare(
+        `SELECT id, ref, slug, event_name, event_date_display, event_start_date, event_end_date, venue,
+                sheet_title, company_subtitle, show_logo, title_color, date_color, fields_json, status
+         FROM event_guest_forms
+         WHERE slug = ? AND status = 'active'`
+      )
+      .get(slug);
+    if (!form) {
+      res.status(404).json({ error: 'Active event guest form not found.' });
+      return;
+    }
+    res.json({ form });
+  });
+
+  router.post('/public/guest-forms/:slug/submit', async (req, res) => {
+    const slug = String(req.params.slug ?? '').trim().toLowerCase();
+    const form = (await db
+      .prepare(`SELECT id, ref, event_name, fields_json, status FROM event_guest_forms WHERE slug = ? AND status = 'active'`)
+      .get(slug)) as { id: number; ref: string; event_name: string; fields_json: string; status: string } | undefined;
+    if (!form) {
+      res.status(404).json({ error: 'This event guest form is inactive or unavailable.' });
+      return;
+    }
+    const { responses = {} } = req.body ?? {};
+    const fields = normalizeGuestFormFields(JSON.parse(form.fields_json || '[]'));
+    const respObj: Record<string, string> = {};
+    for (const fld of fields) {
+      const val = String((responses as Record<string, unknown>)[fld.key] ?? '').trim();
+      if (fld.required && !val) {
+        res.status(400).json({ error: `${fld.label} is required.` });
+        return;
+      }
+      respObj[fld.key] = val;
+    }
+    const cols = extractStandardGuestColumns(respObj);
+    const ref = await seqRef('event_guest_submissions', 'GST');
+    await db
+      .prepare(
+        `INSERT INTO event_guest_submissions
+         (ref, form_id, submitted_date, company_name, last_name, first_name, contact_no, email, position, contact_person, interest_notes, responses_json, lead_status, source, created_by)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'new', 'public_kiosk', 'kiosk-guest')`
+      )
+      .run(
+        ref,
+        form.id,
+        cols.submittedDate,
+        cols.companyName,
+        cols.lastName,
+        cols.firstName,
+        cols.contactNo,
+        cols.email,
+        cols.position,
+        cols.contactPerson,
+        cols.interestNotes,
+        JSON.stringify(respObj)
+      );
+    res.status(201).json({ ok: true, ref, eventName: form.event_name });
   });
 
   // ========================
@@ -9162,31 +11202,92 @@ END:VEVENT`
     res.json({ ok: true });
   });
 
-  router.post('/expense-reports', authenticate, requirePermission('hr', 'write'), async (req, res) => {
-    const { employeeId, category = 'Travel', expenseDate, amount, taxAmount = 0, description = '' } = req.body ?? {};
+  router.post('/expense-reports', authenticate, requirePermission('hr', 'write'), async (req: AuthenticatedReq, res) => {
+    const {
+      employeeId,
+      category = 'Travel',
+      expenseDate,
+      amount,
+      taxAmount = 0,
+      currency = 'USD',
+      exchangeRate,
+      department,
+      merchant = '',
+      receiptRef = '',
+      description = '',
+    } = req.body ?? {};
     const amt = Number(amount);
     if (!employeeId || !Number.isFinite(amt) || amt <= 0) {
       res.status(400).json({ error: 'Employee and positive expense amount are required.' });
       return;
     }
+    const emp = (await db
+      .prepare('SELECT id, full_name, email, department FROM employees WHERE id = ?')
+      .get(Number(employeeId))) as { id: number; full_name: string; email: string; department: string } | undefined;
+    const cleanDate = String(expenseDate || new Date().toISOString().slice(0, 10)).slice(0, 10);
+    const cleanDept = String(department || emp?.department || 'Operations').trim();
+    const resolvedHead = await resolveDepartmentHead(cleanDept);
+    const normalized = await currencyService.normalizeTransactionToBase({
+      currency,
+      originalAmount: amt,
+      txDate: cleanDate,
+      explicitRate: exchangeRate !== undefined ? Number(exchangeRate) : null,
+    });
     const ref = await seqRef('expense_reports', 'EXP');
     const info = await db
       .prepare(
-        `INSERT INTO expense_reports (ref, employee_id, category, expense_date, amount, tax_amount, description, status, approved_by)
-         VALUES (?, ?, ?, ?, ?, ?, ?, 'submitted', '')`
+        `INSERT INTO expense_reports
+         (ref, employee_id, category, expense_date, amount, tax_amount, currency, exchange_rate, base_amount, department, department_head_email, merchant, receipt_ref, description, status, approved_by, submitted_by_email, submitted_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'submitted', '', ?, ?)`
       )
-      .run(ref, Number(employeeId), String(category).trim(), String(expenseDate || new Date().toISOString().slice(0, 10)), amt, Number(taxAmount) || 0, String(description).trim());
+      .run(
+        ref,
+        Number(employeeId),
+        String(category).trim(),
+        cleanDate,
+        amt,
+        Number(taxAmount) || 0,
+        normalized.currency,
+        normalized.exchangeRate,
+        normalized.baseAmount,
+        cleanDept,
+        resolvedHead.headEmail,
+        String(merchant).trim(),
+        String(receiptRef).trim(),
+        String(description).trim(),
+        emp?.email || req.authUser!.email,
+        new Date().toISOString()
+      );
+    await emitExpenseNotification({
+      recipientEmail: resolvedHead.headEmail,
+      recipientRole: 'department_head',
+      eventType: 'expense_submitted',
+      entityId: Number(info.lastInsertRowid),
+      entityRef: ref,
+      title: `Expense ${ref} awaiting ${cleanDept} review`,
+      message: `${emp?.full_name || 'Employee'} submitted ${normalized.currency} ${amt.toFixed(2)} (${normalized.baseCurrencyCode} ${normalized.baseAmount.toFixed(2)}) for department head approval.`,
+      createdBy: req.authUser!.email,
+    });
     res.status(201).json(await db.prepare('SELECT * FROM expense_reports WHERE id = ?').get(info.lastInsertRowid));
   });
 
   router.put('/expense-reports/:id', authenticate, requirePermission('hr', 'write'), async (req: AuthenticatedReq, res) => {
     const id = Number(req.params.id);
-    const existing = (await db.prepare('SELECT ref FROM expense_reports WHERE id = ?').get(id)) as { ref: string } | undefined;
+    const existing = (await db.prepare('SELECT ref, currency, expense_date, amount FROM expense_reports WHERE id = ?').get(id)) as
+      | { ref: string; currency: string; expense_date: string; amount: number }
+      | undefined;
     if (!existing) {
       res.status(404).json({ error: 'Expense report not found.' });
       return;
     }
     const { employeeId, category, expenseDate, amount, taxAmount, description } = req.body ?? {};
+    const nextDate = expenseDate ? String(expenseDate) : existing.expense_date;
+    const nextAmt = amount !== undefined ? Number(amount) : existing.amount;
+    const normalized = await currencyService.normalizeTransactionToBase({
+      currency: existing.currency || 'USD',
+      originalAmount: nextAmt,
+      txDate: nextDate,
+    });
     await db
       .prepare(
         `UPDATE expense_reports
@@ -9195,6 +11296,7 @@ END:VEVENT`
              expense_date = COALESCE(?, expense_date),
              amount = COALESCE(?, amount),
              tax_amount = COALESCE(?, tax_amount),
+             base_amount = ?,
              description = COALESCE(?, description)
          WHERE id = ?`
       )
@@ -9204,6 +11306,7 @@ END:VEVENT`
         expenseDate ? String(expenseDate) : null,
         amount !== undefined ? Number(amount) : null,
         taxAmount !== undefined ? Number(taxAmount) : null,
+        normalized.baseAmount,
         description !== undefined ? String(description).trim() : null,
         id
       );
@@ -9226,6 +11329,7 @@ END:VEVENT`
       res.status(404).json({ error: 'Expense report not found.' });
       return;
     }
+    await db.prepare('DELETE FROM workflow_notifications WHERE entity_type = ? AND entity_id = ?').run('expense_report', id);
     await db.prepare('DELETE FROM expense_reports WHERE id = ?').run(id);
     await writeAuditLog(db, {
       userId: req.authUser!.id,
@@ -9242,12 +11346,60 @@ END:VEVENT`
 
   router.post('/expense-reports/:id/decide', authenticate, requirePermission('hr', 'validate'), async (req: AuthenticatedReq, res) => {
     const id = Number(req.params.id);
-    const { status } = req.body ?? {};
+    const { status, decisionNotes = '' } = req.body ?? {};
     if (!['approved', 'paid', 'rejected'].includes(status)) {
       res.status(400).json({ error: 'Invalid expense status.' });
       return;
     }
-    await db.prepare('UPDATE expense_reports SET status = ?, approved_by = ? WHERE id = ?').run(status, req.authUser!.email, id);
+    const existing = (await db
+      .prepare(
+        `SELECT er.*, e.full_name AS employee_name, e.email AS employee_email
+         FROM expense_reports er
+         JOIN employees e ON e.id = er.employee_id
+         WHERE er.id = ?`
+      )
+      .get(id)) as
+      | {
+          id: number;
+          ref: string;
+          employee_name: string;
+          employee_email: string;
+          department: string;
+          amount: number;
+          currency: string;
+          base_amount: number;
+          submitted_by_email: string;
+        }
+      | undefined;
+    if (!existing) {
+      res.status(404).json({ error: 'Expense report not found.' });
+      return;
+    }
+    const nowIso = new Date().toISOString();
+    const reviewer = req.authUser!.email;
+    await db
+      .prepare(
+        `UPDATE expense_reports
+         SET status = ?,
+             approved_by = ?,
+             reviewed_by = ?,
+             reviewed_at = ?,
+             decision_notes = CASE WHEN ? != '' THEN ? ELSE decision_notes END,
+             paid_at = CASE WHEN ? = 'paid' THEN ? ELSE paid_at END
+         WHERE id = ?`
+      )
+      .run(status, reviewer, reviewer, nowIso, String(decisionNotes).trim(), String(decisionNotes).trim(), status, nowIso, id);
+
+    await emitExpenseNotification({
+      recipientEmail: existing.submitted_by_email || existing.employee_email || reviewer,
+      recipientRole: 'employee',
+      eventType: status === 'approved' ? 'expense_approved' : status === 'rejected' ? 'expense_rejected' : 'expense_paid',
+      entityId: existing.id,
+      entityRef: existing.ref,
+      title: `Expense ${existing.ref} ${status === 'paid' ? 'reimbursed' : status}`,
+      message: `${reviewer} marked ${existing.employee_name}'s expense (${existing.currency || 'USD'} ${existing.amount.toFixed(2)}) as ${status}.`,
+      createdBy: reviewer,
+    });
     res.json(await db.prepare('SELECT * FROM expense_reports WHERE id = ?').get(id));
   });
 
@@ -10375,19 +12527,48 @@ END:VEVENT`
         }
       }
     }
+    const prevRow = (await db
+      .prepare('SELECT config_json FROM integrations_config WHERE config_key = ?')
+      .get(key)) as { config_json?: string } | undefined;
+    let prevCfg: Record<string, unknown> = {};
+    if (prevRow?.config_json) {
+      try {
+        prevCfg = JSON.parse(prevRow.config_json) as Record<string, unknown>;
+      } catch {
+        prevCfg = {};
+      }
+    }
+
+    const changes: AuditChangeDiff[] = [];
+    const allKeys = new Set([...Object.keys(prevCfg), ...Object.keys(payload)]);
+    for (const field of allKeys) {
+      if (/(password|secret|token)/i.test(field)) continue;
+      const beforeVal = prevCfg[field] ?? null;
+      const afterVal = payload[field] ?? null;
+      if (JSON.stringify(beforeVal) !== JSON.stringify(afterVal)) {
+        changes.push({ field, before: beforeVal, after: afterVal });
+      }
+    }
+    if (key === 'ldap' && 'hasBindSecret' in payload && payload.hasBindSecret) {
+      changes.push({ field: 'bind_secret_updated', before: 'previous', after: 'rotated' });
+    }
+
     (await db.prepare(
       `INSERT INTO integrations_config (config_key, config_json, updated_at)
        VALUES (?, ?, datetime('now'))
        ON CONFLICT(config_key) DO UPDATE SET config_json = excluded.config_json, updated_at = datetime('now')`
     ).run(key, JSON.stringify(payload)));
+    const changedSummary = changes.length > 0 ? ` (${changes.map((c) => c.field).join(', ')})` : '';
     (await writeAuditLog(db, {
       userId: req.authUser!.id,
       userEmail: req.authUser!.email,
       action: 'UPDATE_INTEGRATION',
       module: 'admin',
       entityRef: key,
-      details: `Updated integration configuration for ${key}`,
+      details: `Updated integration configuration for ${key}${changedSummary}`,
+      changes,
       ipAddress: getClientIp(req),
+      severity: key === 'ldap' || key === 'payment_gateways' ? 'warning' : 'info',
     }));
     res.json({ ok: true });
   });

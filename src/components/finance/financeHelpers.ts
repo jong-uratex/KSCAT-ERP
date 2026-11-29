@@ -1,4 +1,5 @@
 import { formatCurrency, formatDate } from '../../lib/format';
+import { exportStructuredDocumentToPdf } from '../../lib/pdfExport';
 import type { DocumentLine, Invoice } from '../../types/erp';
 
 export function escapeHtml(raw: unknown): string {
@@ -48,7 +49,7 @@ export function downloadCsvBlob(filename: string, csv: string): void {
 
 export function downloadInvoiceStatement(inv: Invoice): void {
   const lines = parseDocumentLines(inv.lines_json);
-  const ccy = inv.currency || 'USD';
+  const ccy = (inv.currency || 'USD').toUpperCase();
   const remaining = Math.max(0, (inv.total_ttc || 0) - (inv.amount_paid || 0));
   const titleLabel =
     inv.invoice_kind === 'credit_note'
@@ -59,95 +60,62 @@ export function downloadInvoiceStatement(inv: Invoice): void {
         ? 'Supplier Bill Statement'
         : 'Customer Invoice';
 
-  const lineRows = lines
-    .map((l) => {
-      const ht = (Number(l.qty) || 0) * (Number(l.unitPrice) || 0) * (1 - (Number(l.discountPct) || 0) / 100);
-      return `<tr>
-        <td>${escapeHtml(l.ref ? `${l.ref} — ` : '')}${escapeHtml(l.label)}</td>
-        <td class="num">${escapeHtml(l.qty)}</td>
-        <td class="num">${escapeHtml(formatMoneyWithCode(l.unitPrice, ccy))}</td>
-        <td class="num">${escapeHtml(l.discountPct || 0)}%</td>
-        <td class="num">${escapeHtml(l.taxRate || 0)}%</td>
-        <td class="num">${escapeHtml(formatMoneyWithCode(ht, ccy))}</td>
-      </tr>`;
-    })
-    .join('');
-
-  const html = `<!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8" />
-  <title>${escapeHtml(inv.ref)} — ${escapeHtml(titleLabel)}</title>
-  <style>
-    body { font-family: system-ui, -apple-system, sans-serif; color: #18181b; padding: 32px; max-width: 780px; margin: 0 auto; }
-    .head { display: flex; justify-content: space-between; border-bottom: 2px solid #c2410c; padding-bottom: 16px; margin-bottom: 24px; }
-    .brand { font-size: 18px; font-weight: 700; }
-    .muted { color: #71717a; font-size: 12px; }
-    .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-bottom: 24px; font-size: 13px; }
-    table { width: 100%; border-collapse: collapse; margin-bottom: 24px; font-size: 13px; }
-    th, td { padding: 9px 8px; border-bottom: 1px solid #e4e4e7; text-align: left; }
-    th.num, td.num { text-align: right; font-variant-numeric: tabular-nums; }
-    .totals { margin-left: auto; width: 320px; font-size: 13px; }
-    .totals td { border-bottom: 1px solid #e4e4e7; padding: 6px 8px; }
-    .grand { font-size: 15px; font-weight: 700; color: #c2410c; }
-  </style>
-</head>
-<body>
-  <div class="head">
-    <div>
-      <div class="brand">KSCAT-ERP · ${escapeHtml(titleLabel)}</div>
-      <div class="muted">KS Cross Asia Technologies Inc. · Finance &amp; Accounting</div>
-    </div>
-    <div style="text-align:right">
-      <div style="font-weight:700; font-size:16px;">${escapeHtml(inv.ref)}</div>
-      <div class="muted">Status: ${escapeHtml(inv.status.toUpperCase())} · Currency: ${escapeHtml(ccy)}</div>
-    </div>
-  </div>
-  <div class="grid">
-    <div>
-      <div><strong>Counterparty:</strong> ${escapeHtml(inv.party_name)} (${escapeHtml(inv.party_ref)})</div>
-      <div><strong>Project / Cost Center:</strong> ${escapeHtml(inv.project_ref ? `${inv.project_ref} — ${inv.project_title || ''}` : 'General Operating')}</div>
-      ${inv.source_ref ? `<div><strong>Source Ref:</strong> ${escapeHtml(inv.source_ref)}</div>` : ''}
-    </div>
-    <div>
-      <div><strong>Issue Date:</strong> ${escapeHtml(formatDate(inv.issue_date))}</div>
-      <div><strong>Due Date:</strong> ${escapeHtml(formatDate(inv.due_date))}</div>
-      <div><strong>FX Rate (vs USD):</strong> ${escapeHtml(inv.exchange_rate || 1)}</div>
-    </div>
-  </div>
-  <table>
-    <thead>
-      <tr>
-        <th>Line Description</th>
-        <th class="num">Qty</th>
-        <th class="num">Unit Price</th>
-        <th class="num">Disc</th>
-        <th class="num">Tax</th>
-        <th class="num">Net Amount</th>
-      </tr>
-    </thead>
-    <tbody>
-      ${lineRows || '<tr><td colspan="6">No line items recorded.</td></tr>'}
-    </tbody>
-  </table>
-  <table class="totals">
-    <tr><td>Subtotal (Excl. Tax)</td><td class="num">${escapeHtml(formatMoneyWithCode(inv.subtotal_ht, ccy))}</td></tr>
-    <tr><td>Tax Total</td><td class="num">${escapeHtml(formatMoneyWithCode(inv.tax_total, ccy))}</td></tr>
-    <tr><td class="grand">Total (Incl. Tax)</td><td class="num grand">${escapeHtml(formatMoneyWithCode(inv.total_ttc, ccy))}</td></tr>
-    <tr><td>Settled / Paid</td><td class="num">${escapeHtml(formatMoneyWithCode(inv.amount_paid, ccy))}</td></tr>
-    <tr><td><strong>Remaining Balance Due</strong></td><td class="num"><strong>${escapeHtml(formatMoneyWithCode(remaining, ccy))}</strong></td></tr>
-  </table>
-  ${inv.notes ? `<div class="muted"><strong>Notes:</strong> ${escapeHtml(inv.notes)}</div>` : ''}
-</body>
-</html>`;
-
-  const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = `${inv.ref}-statement.html`;
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-  URL.revokeObjectURL(url);
+  exportStructuredDocumentToPdf({
+    title: titleLabel,
+    documentRef: inv.ref,
+    status: inv.status,
+    moduleLabel: 'Finance & Accounting',
+    subtitle: `Currency: ${ccy} · FX Rate: ${Number(inv.exchange_rate || 1).toFixed(4)}`,
+    filename: `${inv.ref}-statement.pdf`,
+    leftBlock: {
+      heading: inv.invoice_type === 'supplier' ? 'Vendor / Supplier' : 'Bill To',
+      lines: [
+        `${inv.party_name} (${inv.party_ref})`,
+        `Project: ${inv.project_ref ? `${inv.project_ref} - ${inv.project_title || ''}` : 'General Operating'}`,
+        inv.source_ref ? `Source Ref: ${inv.source_ref}` : '',
+      ],
+    },
+    rightBlock: {
+      heading: 'Document Schedule',
+      lines: [
+        `Issue Date: ${formatDate(inv.issue_date)}`,
+        `Due Date: ${formatDate(inv.due_date)}`,
+        `FX Rate (vs Base): ${Number(inv.exchange_rate || 1).toFixed(4)}`,
+      ],
+    },
+    columns: [
+      {
+        header: 'Line Description',
+        format: (l: DocumentLine) => `${l.ref ? `${l.ref} - ` : ''}${l.label}`,
+      },
+      { header: 'Qty', align: 'right', format: (l: DocumentLine) => String(l.qty ?? 0) },
+      {
+        header: 'Unit Price',
+        align: 'right',
+        format: (l: DocumentLine) => formatMoneyWithCode(Number(l.unitPrice) || 0, ccy),
+      },
+      { header: 'Disc %', align: 'right', format: (l: DocumentLine) => `${l.discountPct || 0}%` },
+      { header: 'Tax %', align: 'right', format: (l: DocumentLine) => `${l.taxRate || 0}%` },
+      {
+        header: 'Net Amount',
+        align: 'right',
+        format: (l: DocumentLine) => {
+          const ht =
+            (Number(l.qty) || 0) *
+            (Number(l.unitPrice) || 0) *
+            (1 - (Number(l.discountPct) || 0) / 100);
+          return formatMoneyWithCode(ht, ccy);
+        },
+      },
+    ],
+    rows: lines,
+    totals: [
+      { label: 'Subtotal (Excl. Tax)', value: formatMoneyWithCode(inv.subtotal_ht, ccy) },
+      { label: 'Tax Total', value: formatMoneyWithCode(inv.tax_total, ccy) },
+      { label: 'Total (Incl. Tax)', value: formatMoneyWithCode(inv.total_ttc, ccy), emphasis: true },
+      { label: 'Settled / Paid', value: formatMoneyWithCode(inv.amount_paid, ccy) },
+      { label: 'Remaining Balance Due', value: formatMoneyWithCode(remaining, ccy), emphasis: remaining > 0.01 },
+    ],
+    notes: inv.notes || undefined,
+  });
 }

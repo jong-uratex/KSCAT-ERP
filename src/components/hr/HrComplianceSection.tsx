@@ -1,7 +1,8 @@
 import { useState, type FormEvent } from 'react';
-import { Download, Pencil, Plus, Trash2 } from 'lucide-react';
+import { Download, FileDown, Pencil, Plus, Trash2 } from 'lucide-react';
 import { apiRequest } from '../../lib/api';
 import { formatCurrency, formatDate } from '../../lib/format';
+import { exportTableToPdf } from '../../lib/pdfExport';
 import type { HrAnalyticsSummary, HrComplianceItem } from '../../types/erp';
 import { Modal } from '../Modal';
 import { StatusText } from '../StatusText';
@@ -108,6 +109,55 @@ export function HrComplianceSection({
     }
   }
 
+  function handleExportPdf() {
+    const today = new Date().toISOString().slice(0, 10);
+    const totalAnnualPayroll = analytics.departmentBreakdown.reduce((s, d) => s + d.payroll, 0);
+    exportTableToPdf({
+      title: 'Workforce Compensation & Statutory Compliance',
+      subtitle: 'Department Payroll Distribution & Labor Law Compliance Register',
+      moduleLabel: 'Human Resources',
+      filename: `kscat-hr-compliance-${today}.pdf`,
+      orientation: 'portrait',
+      kpis: [
+        { label: 'Active Headcount', value: `${analytics.activeHeadcount} / ${analytics.totalHeadcount}` },
+        { label: 'Turnover Rate', value: `${analytics.turnoverRatePct}%` },
+        { label: 'Monthly Payroll Est.', value: formatCurrency(analytics.monthlyPayrollEstimate), tone: 'accent' },
+        { label: 'Compliance Score', value: `${analytics.complianceRatePct}%`, tone: 'positive' },
+      ],
+      sections: [
+        {
+          title: 'Headcount & Compensation by Department',
+          columns: [
+            { header: 'Department', key: 'department' },
+            { header: 'Active Staff', align: 'right', format: (d) => String(d.headcount) },
+            { header: 'Annual Salary Base', align: 'right', format: (d) => formatCurrency(Number(d.payroll)) },
+            { header: 'Monthly Gross Est.', align: 'right', format: (d) => formatCurrency(Number(d.payroll) / 12) },
+          ],
+          rows: analytics.departmentBreakdown,
+          footerRow: [
+            'Totals',
+            String(analytics.activeHeadcount),
+            formatCurrency(totalAnnualPayroll),
+            formatCurrency(totalAnnualPayroll / 12),
+          ],
+        },
+        {
+          title: `Labor Law & Statutory Compliance Register (${complianceRecords.length})`,
+          columns: [
+            { header: 'Ref', key: 'ref', width: 20 },
+            { header: 'Compliance Item', key: 'title' },
+            { header: 'Category', key: 'category', width: 26 },
+            { header: 'Due Date', format: (c: HrComplianceItem) => formatDate(c.due_date), width: 24 },
+            { header: 'Rate %', align: 'right', format: (c: HrComplianceItem) => `${c.compliance_rate}%`, width: 18 },
+            { header: 'Status', format: (c: HrComplianceItem) => c.status.replace('_', ' ').toUpperCase(), width: 24 },
+          ],
+          rows: complianceRecords,
+        },
+      ],
+    });
+    onNotify('HR Compliance PDF report downloaded.');
+  }
+
   return (
     <div className="space-y-5">
       {/* Workforce & Compliance Analytics */}
@@ -186,6 +236,14 @@ export function HrComplianceSection({
             >
               <Download className="w-3.5 h-3.5" />
               <span>Export CSV</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleExportPdf}
+              className="px-3 py-1.5 rounded-lg border border-zinc-300 dark:border-zinc-700 text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap"
+            >
+              <FileDown className="w-3.5 h-3.5" />
+              <span>Export PDF</span>
             </button>
             {canWrite && (
               <button

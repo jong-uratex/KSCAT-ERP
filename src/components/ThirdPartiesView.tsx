@@ -1,7 +1,8 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { Award, Building2, Handshake, Pencil, PhoneCall, Plus, RefreshCw, Search, Trash2, UserPlus, Users } from 'lucide-react';
+import { Award, Building2, FileDown, Handshake, Pencil, PhoneCall, Plus, RefreshCw, Search, Trash2, UserPlus, Users } from 'lucide-react';
 import { apiRequest, can } from '../lib/api';
 import { formatCurrency, formatDate } from '../lib/format';
+import { exportTableToPdf } from '../lib/pdfExport';
 import type {
   ContactPerson,
   EnabledModulesMap,
@@ -459,6 +460,87 @@ export function ThirdPartiesView({ permissions, enabledModules, focusHint, onNot
     }
   })();
 
+  function handleExportPdf() {
+    const today = new Date().toISOString().slice(0, 10);
+    if (tab === 'companies') {
+      exportTableToPdf({
+        title: 'Third Parties & CRM Directory',
+        subtitle: 'Customers, Prospects, and Approved Suppliers',
+        moduleLabel: 'CRM & Directory',
+        filename: `kscat-third-parties-${today}.pdf`,
+        orientation: 'landscape',
+        metadata: [
+          { label: 'Classification', value: filterType === 'all' ? 'All Types' : filterType.toUpperCase() },
+          { label: 'Search Filter', value: search.trim() || 'None' },
+          { label: 'Records', value: String(filteredParties.length) },
+        ],
+        columns: [
+          { header: 'Ref', key: 'ref', width: 22 },
+          { header: 'Organization', key: 'name' },
+          { header: 'Type', format: (tp: ThirdParty) => PARTY_LABELS[tp.party_type] ?? tp.party_type, width: 28 },
+          { header: 'Email', key: 'email' },
+          { header: 'Phone', key: 'phone', width: 28 },
+          { header: 'Location', format: (tp: ThirdParty) => [tp.city, tp.country].filter(Boolean).join(', ') || '-' },
+          { header: 'Credit Limit', align: 'right', format: (tp: ThirdParty) => formatCurrency(tp.credit_limit) },
+          { header: 'Status', format: (tp: ThirdParty) => tp.status.toUpperCase(), width: 18 },
+        ],
+        rows: filteredParties,
+      });
+    } else if (tab === 'contacts') {
+      exportTableToPdf({
+        title: 'Business Contacts Directory',
+        subtitle: 'Primary & Key Stakeholder Contacts',
+        moduleLabel: 'CRM & Directory',
+        filename: `kscat-contacts-${today}.pdf`,
+        orientation: 'landscape',
+        columns: [
+          { header: 'Full Name', format: (c: ContactPerson) => `${c.first_name} ${c.last_name}${c.is_primary === 1 ? ' (Primary)' : ''}` },
+          { header: 'Job Title', key: 'job_title' },
+          { header: 'Organization', key: 'company_name' },
+          { header: 'Email', key: 'email' },
+          { header: 'Phone', key: 'phone' },
+        ],
+        rows: filteredContacts,
+      });
+    } else if (tab === 'members') {
+      const totalFees = members.reduce((s, m) => s + (m.subscription_fee || 0), 0);
+      exportTableToPdf({
+        title: 'Membership Registry',
+        subtitle: 'Active & Historical Subscriptions',
+        moduleLabel: 'CRM & Directory',
+        filename: `kscat-memberships-${today}.pdf`,
+        columns: [
+          { header: 'Ref', key: 'ref', width: 22 },
+          { header: 'Member', key: 'full_name' },
+          { header: 'Organization', key: 'organization' },
+          { header: 'Tier', key: 'member_type', width: 26 },
+          { header: 'Expiry', format: (m: MemberItem) => formatDate(m.expiry_date), width: 24 },
+          { header: 'Annual Fee', align: 'right', format: (m: MemberItem) => formatCurrency(m.subscription_fee) },
+          { header: 'Status', format: (m: MemberItem) => m.status.toUpperCase(), width: 20 },
+        ],
+        rows: members,
+        footerRow: ['Totals', `${members.length} Members`, '', '', '', formatCurrency(totalFees), ''],
+      });
+    } else {
+      exportTableToPdf({
+        title: 'Channel & Strategic Partnerships',
+        subtitle: 'Partner Tiers, Commission Rates & Agreement Terms',
+        moduleLabel: 'CRM & Directory',
+        filename: `kscat-partnerships-${today}.pdf`,
+        columns: [
+          { header: 'Ref', key: 'ref', width: 22 },
+          { header: 'Partner Organization', key: 'party_name' },
+          { header: 'Tier', key: 'partner_tier', width: 24 },
+          { header: 'Commission', align: 'right', format: (pt: PartnershipItem) => `${pt.commission_pct}%`, width: 22 },
+          { header: 'Term', format: (pt: PartnershipItem) => `${formatDate(pt.start_date)} -> ${formatDate(pt.end_date)}` },
+          { header: 'Status', format: (pt: PartnershipItem) => pt.status.toUpperCase(), width: 20 },
+        ],
+        rows: partnerships,
+      });
+    }
+    onNotify('Directory PDF exported.');
+  }
+
   return (
     <div className="space-y-5">
       {/* Toolbar */}
@@ -552,6 +634,15 @@ export function ThirdPartiesView({ permissions, enabledModules, focusHint, onNot
               />
             </div>
           )}
+
+          <button
+            type="button"
+            onClick={handleExportPdf}
+            className="px-3 py-2 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-zinc-800 inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+          >
+            <FileDown className="w-3.5 h-3.5" />
+            <span>Export PDF</span>
+          </button>
 
           {canWrite && tab === 'companies' && (
             <button

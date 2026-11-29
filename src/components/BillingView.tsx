@@ -4,11 +4,13 @@ import {
   BookOpen,
   Briefcase,
   Building2,
+  ClipboardCheck,
   Coins,
   FileSpreadsheet,
   HeartHandshake,
   Landmark,
   Receipt,
+  Repeat,
   Scale,
   Target,
   Wallet,
@@ -19,6 +21,7 @@ import type {
   AgingBucketSummary,
   BankAccount,
   BankTransaction,
+  CurrencyPeriodRateItem,
   CurrencyRateItem,
   DonationItem,
   EnabledModulesMap,
@@ -44,10 +47,12 @@ import { FinanceAccountingSection } from './finance/FinanceAccountingSection';
 import { FinanceBankReconciliation } from './finance/FinanceBankReconciliation';
 import { FinanceBudgetsTab } from './finance/FinanceBudgetsTab';
 import { FinanceDonationsLoansTab } from './finance/FinanceDonationsLoansTab';
+import { FinanceExpenseApprovalsTab } from './finance/FinanceExpenseApprovalsTab';
 import { FinanceFixedAssetsTab } from './finance/FinanceFixedAssetsTab';
 import { FinanceGeneralLedgerReport } from './finance/FinanceGeneralLedgerReport';
 import { FinanceInvoicesSection } from './finance/FinanceInvoicesSection';
 import { FinanceProjectAccountingSection } from './finance/FinanceProjectAccountingSection';
+import { FinanceRecurringInvoicesTab } from './finance/FinanceRecurringInvoicesTab';
 import { FinanceTaxComplianceTab } from './finance/FinanceTaxComplianceTab';
 import { FinanceTaxCurrencySection } from './finance/FinanceTaxCurrencySection';
 import { FinanceTreasurySection } from './finance/FinanceTreasurySection';
@@ -69,6 +74,7 @@ interface MarginStats {
 
 type BillingTab =
   | 'customer_invoices'
+  | 'recurring_invoices'
   | 'supplier_bills'
   | 'project_accounting'
   | 'treasury'
@@ -76,6 +82,7 @@ type BillingTab =
   | 'general_ledger'
   | 'accounting'
   | 'budgets'
+  | 'expense_approvals'
   | 'fixed_assets'
   | 'tax_compliance'
   | 'tax_fx'
@@ -118,6 +125,8 @@ export function BillingView({ permissions, enabledModules, focusHint, onNotify }
   const [loans, setLoans] = useState<LoanItem[]>([]);
   const [fiscalPeriods, setFiscalPeriods] = useState<FiscalPeriodItem[]>([]);
   const [currencies, setCurrencies] = useState<CurrencyRateItem[]>([]);
+  const [baseCurrency, setBaseCurrency] = useState<CurrencyRateItem | null>(null);
+  const [periodRates, setPeriodRates] = useState<CurrencyPeriodRateItem[]>([]);
   const [taxRates, setTaxRates] = useState<TaxRateItem[]>([]);
   const [projectBudgets, setProjectBudgets] = useState<ProjectBudgetItem[]>([]);
   const [projectProfitability, setProjectProfitability] = useState<ProjectProfitabilityRow[]>([]);
@@ -168,6 +177,8 @@ export function BillingView({ permissions, enabledModules, focusHint, onNotify }
           marginStats: MarginStats;
           fiscalPeriods: FiscalPeriodItem[];
           currencies: CurrencyRateItem[];
+          baseCurrency?: CurrencyRateItem;
+          periodRates?: CurrencyPeriodRateItem[];
           taxRates: TaxRateItem[];
           projectBudgets: ProjectBudgetItem[];
           projectProfitability: ProjectProfitabilityRow[];
@@ -191,6 +202,8 @@ export function BillingView({ permissions, enabledModules, focusHint, onNotify }
       if (finRes.marginStats) setMarginStats(finRes.marginStats);
       setFiscalPeriods(finRes.fiscalPeriods || []);
       setCurrencies(finRes.currencies || []);
+      if (finRes.baseCurrency) setBaseCurrency(finRes.baseCurrency);
+      setPeriodRates(finRes.periodRates || []);
       setTaxRates(finRes.taxRates || []);
       setProjectBudgets(finRes.projectBudgets || []);
       setProjectProfitability(finRes.projectProfitability || []);
@@ -213,6 +226,7 @@ export function BillingView({ permissions, enabledModules, focusHint, onNotify }
     if (!focusHint?.subTab) return;
     if (
       focusHint.subTab === 'customer_invoices' ||
+      focusHint.subTab === 'recurring_invoices' ||
       focusHint.subTab === 'supplier_bills' ||
       focusHint.subTab === 'project_accounting' ||
       focusHint.subTab === 'treasury' ||
@@ -220,6 +234,7 @@ export function BillingView({ permissions, enabledModules, focusHint, onNotify }
       focusHint.subTab === 'general_ledger' ||
       focusHint.subTab === 'accounting' ||
       focusHint.subTab === 'budgets' ||
+      focusHint.subTab === 'expense_approvals' ||
       focusHint.subTab === 'fixed_assets' ||
       focusHint.subTab === 'tax_compliance' ||
       focusHint.subTab === 'tax_fx'
@@ -268,6 +283,7 @@ export function BillingView({ permissions, enabledModules, focusHint, onNotify }
         {(
           [
             ['customer_invoices', `Invoices & AR (${invoices.filter((i) => i.invoice_type === 'customer').length})`, Receipt],
+            ['recurring_invoices', `Recurring Invoices (${recurringInvoices.length})`, Repeat],
             ['supplier_bills', `Supplier Bills & AP (${invoices.filter((i) => i.invoice_type === 'supplier').length})`, Wallet],
             ['project_accounting', `Project Accounting (${projectProfitability.length})`, Briefcase],
             ['treasury', `Treasury & SEPA (${accounts.length})`, Landmark],
@@ -279,6 +295,7 @@ export function BillingView({ permissions, enabledModules, focusHint, onNotify }
                 ] as const)
               : []),
             ['budgets', 'Budgets', Target],
+            ['expense_approvals', 'Expense Approvals', ClipboardCheck],
             ['fixed_assets', `Fixed Assets (${fixedAssets.length})`, Building2],
             ['tax_compliance', 'Tax Compliance', Scale],
             ['tax_fx', 'Tax, FX & Margins', Coins],
@@ -314,12 +331,31 @@ export function BillingView({ permissions, enabledModules, focusHint, onNotify }
           products={products}
           projects={projects}
           currencies={currencies}
+          periodRates={periodRates}
+          baseCurrencyCode={baseCurrency?.code || 'USD'}
           taxRates={taxRates}
           canWrite={canWrite}
           canValidate={canValidate}
           canRecordPay={canRecordPay}
           canDelete={canDelete}
           onReload={loadBilling}
+          onNotify={onNotify}
+          onPromptDelete={promptDelete}
+        />
+      ) : tab === 'recurring_invoices' ? (
+        <FinanceRecurringInvoicesTab
+          thirdParties={thirdParties}
+          products={products}
+          projects={projects}
+          currencies={currencies}
+          periodRates={periodRates}
+          baseCurrencyCode={baseCurrency?.code || 'USD'}
+          taxRates={taxRates}
+          canWrite={canWrite}
+          canValidate={canValidate}
+          canDelete={canDelete}
+          refreshTick={reconRefreshTick}
+          onReloadBilling={loadBilling}
           onNotify={onNotify}
           onPromptDelete={promptDelete}
         />
@@ -370,6 +406,9 @@ export function BillingView({ permissions, enabledModules, focusHint, onNotify }
           fixedAssets={fixedAssets}
           financialStatements={financialStatements}
           projects={projects}
+          currencies={currencies}
+          periodRates={periodRates}
+          baseCurrencyCode={baseCurrency?.code || 'USD'}
           canWrite={canWrite}
           canValidate={canValidate}
           canDelete={canDelete}
@@ -382,6 +421,18 @@ export function BillingView({ permissions, enabledModules, focusHint, onNotify }
           canWrite={canWrite}
           canDelete={canDelete}
           refreshTick={reconRefreshTick}
+          onNotify={onNotify}
+          onPromptDelete={promptDelete}
+        />
+      ) : tab === 'expense_approvals' ? (
+        <FinanceExpenseApprovalsTab
+          canWrite={canWrite}
+          canValidate={canValidate}
+          canDelete={canDelete}
+          periodRates={periodRates}
+          baseCurrencyCode={baseCurrency?.code || 'USD'}
+          refreshTick={reconRefreshTick}
+          onReload={loadBilling}
           onNotify={onNotify}
           onPromptDelete={promptDelete}
         />
@@ -400,10 +451,13 @@ export function BillingView({ permissions, enabledModules, focusHint, onNotify }
       ) : tab === 'tax_fx' ? (
         <FinanceTaxCurrencySection
           currencies={currencies}
+          fiscalPeriods={fiscalPeriods}
           taxRates={taxRates}
           marginStats={marginStats}
           canWrite={canWrite}
+          canValidate={canValidate}
           canDelete={canDelete}
+          refreshTick={reconRefreshTick}
           onReload={loadBilling}
           onNotify={onNotify}
           onPromptDelete={promptDelete}

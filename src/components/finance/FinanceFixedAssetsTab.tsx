@@ -4,6 +4,7 @@ import {
   CalendarClock,
   Calculator,
   Download,
+  FileDown,
   Pencil,
   Play,
   Plus,
@@ -12,6 +13,7 @@ import {
 } from 'lucide-react';
 import { apiRequest } from '../../lib/api';
 import { formatCurrency, formatDate } from '../../lib/format';
+import { exportTableToPdf } from '../../lib/pdfExport';
 import type { FiscalPeriodItem, FixedAssetItem } from '../../types/erp';
 import { Modal } from '../Modal';
 import { StatusText } from '../StatusText';
@@ -380,6 +382,64 @@ export function FinanceFixedAssetsTab({
     }
   }
 
+  function handleExportPdf() {
+    const today = new Date().toISOString().slice(0, 10);
+    const filteredCost = filteredAssets.reduce((s, a) => s + a.purchase_cost, 0);
+    const filteredAccum = filteredAssets.reduce((s, a) => s + a.accumulated_depreciation, 0);
+    const filteredNbv = filteredAssets.reduce((s, a) => s + a.net_book_value, 0);
+    const filteredMonthly = filteredAssets.reduce((s, a) => s + (a.status === 'active' ? a.monthly_depreciation : 0), 0);
+
+    exportTableToPdf({
+      title: 'Fixed Assets & Book Value Register',
+      subtitle: 'Asset Acquisition, Depreciation Methods & Net Book Value Schedule',
+      moduleLabel: 'Finance · Fixed Assets',
+      filename: `kscat-fixed-assets-${today}.pdf`,
+      orientation: 'landscape',
+      metadata: [
+        { label: 'Category', value: categoryFilter === 'all' ? 'All Categories' : categoryFilter },
+        { label: 'Status', value: statusFilter === 'all' ? 'All Statuses' : statusFilter },
+        { label: 'Method', value: methodFilter === 'all' ? 'All Methods' : methodFilter.replace('_', ' ') },
+        { label: 'Search Filter', value: search.trim() || 'None' },
+      ],
+      kpis: [
+        { label: 'Gross Asset Cost', value: formatCurrency(summary.grossCost) },
+        { label: 'Accumulated Depr.', value: formatCurrency(summary.totalAccum), tone: 'warning' },
+        { label: 'Net Book Value (NBV)', value: formatCurrency(summary.totalNbv), tone: 'positive' },
+        { label: 'Monthly Run Rate', value: formatCurrency(summary.totalMonthlyRunRate), tone: 'accent' },
+      ],
+      columns: [
+        { header: 'Ref', key: 'ref', width: 22 },
+        { header: 'Asset Name', key: 'name' },
+        { header: 'Category', key: 'category' },
+        { header: 'Acquired', format: (a: FixedAssetItem) => formatDate(a.acquisition_date), width: 24 },
+        {
+          header: 'Method',
+          format: (a: FixedAssetItem) => (a.depreciation_method === 'declining_balance' ? 'Declining' : 'Straight-Line'),
+          width: 24,
+        },
+        { header: 'Cost', align: 'right', format: (a: FixedAssetItem) => formatCurrency(a.purchase_cost) },
+        { header: 'Accum. Depr.', align: 'right', format: (a: FixedAssetItem) => formatCurrency(a.accumulated_depreciation) },
+        { header: 'Net Book Value', align: 'right', format: (a: FixedAssetItem) => formatCurrency(a.net_book_value) },
+        { header: 'Monthly Depr.', align: 'right', format: (a: FixedAssetItem) => formatCurrency(a.monthly_depreciation) },
+        { header: 'Status', format: (a: FixedAssetItem) => a.status.replace('_', ' ').toUpperCase(), width: 24 },
+      ],
+      rows: filteredAssets,
+      footerRow: [
+        'Totals',
+        `${filteredAssets.length} Assets`,
+        '',
+        '',
+        '',
+        formatCurrency(filteredCost),
+        formatCurrency(filteredAccum),
+        formatCurrency(filteredNbv),
+        formatCurrency(filteredMonthly),
+        '',
+      ],
+    });
+    onNotify('Fixed Assets PDF register downloaded.');
+  }
+
   function resetFilters() {
     setSearch('');
     setCategoryFilter('all');
@@ -461,6 +521,15 @@ export function FinanceFixedAssetsTab({
             >
               <Download className="w-3.5 h-3.5" />
               {exporting ? 'Exporting...' : 'Export CSV'}
+            </button>
+            <button
+              type="button"
+              onClick={handleExportPdf}
+              disabled={filteredAssets.length === 0}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-700 text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-zinc-800 whitespace-nowrap shrink-0 disabled:opacity-50"
+            >
+              <FileDown className="w-3.5 h-3.5" />
+              Export PDF
             </button>
             {canWrite && (
               <button

@@ -1,10 +1,11 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { BarChart3, Calendar, Clock, Download, FolderKanban, Pencil, Plus, TicketCheck, Trash2, Upload } from 'lucide-react';
+import { BarChart3, Calendar, Clock, Download, FileSpreadsheet, FolderKanban, Pencil, Plus, TicketCheck, Trash2, Upload } from 'lucide-react';
 import { apiRequest, can } from '../lib/api';
 import { formatCurrency, formatDate } from '../lib/format';
 import type {
   AgendaEvent,
   EnabledModulesMap,
+  EventGuestForm,
   OrgEvent,
   PermissionMap,
   Project,
@@ -15,6 +16,7 @@ import type {
 } from '../types/erp';
 import { ConfirmDeleteModal, Modal } from './Modal';
 import { StatusText } from './StatusText';
+import { EventGuestFormsTab } from './projects/EventGuestFormsTab';
 
 interface ProjectsViewProps {
   permissions: PermissionMap;
@@ -25,13 +27,16 @@ interface ProjectsViewProps {
 
 export function ProjectsView({ permissions, enabledModules, focusHint, onNotify }: ProjectsViewProps) {
   const showCollab = enabledModules.collaboration !== false;
-  const [tab, setTab] = useState<'projects' | 'agenda' | 'events' | 'surveys'>('projects');
+  const [tab, setTab] = useState<'projects' | 'agenda' | 'events' | 'guest_forms' | 'surveys'>('projects');
   const [projects, setProjects] = useState<Project[]>([]);
   const [tasks, setTasks] = useState<ProjectTask[]>([]);
   const [thirdParties, setThirdParties] = useState<ThirdParty[]>([]);
   const [agendaEvents, setAgendaEvents] = useState<AgendaEvent[]>([]);
   const [orgEvents, setOrgEvents] = useState<OrgEvent[]>([]);
   const [surveys, setSurveys] = useState<SurveyItem[]>([]);
+  const [guestFormCount, setGuestFormCount] = useState(0);
+  const [guestFormCreateModal, setGuestFormCreateModal] = useState(false);
+  const [guestFormRefreshKey, setGuestFormRefreshKey] = useState(0);
   const [selectedProjectId, setSelectedProjectId] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
 
@@ -96,7 +101,7 @@ export function ProjectsView({ permissions, enabledModules, focusHint, onNotify 
   async function loadProjects() {
     setLoading(true);
     try {
-      const [prRes, tpRes, colRes] = await Promise.all([
+      const [prRes, tpRes, colRes, gfRes] = await Promise.all([
         apiRequest<{ projects: Project[]; tasks: ProjectTask[] }>('/api/projects'),
         apiRequest<{ thirdParties: ThirdParty[] }>('/api/third-parties'),
         showCollab
@@ -104,6 +109,7 @@ export function ProjectsView({ permissions, enabledModules, focusHint, onNotify 
               '/api/collaboration'
             )
           : Promise.resolve({ agendaEvents: [], orgEvents: [], surveys: [] }),
+        apiRequest<{ forms: EventGuestForm[] }>('/api/event-guest-forms').catch(() => ({ forms: [] })),
       ]);
       setProjects(prRes.projects);
       setTasks(prRes.tasks);
@@ -111,6 +117,7 @@ export function ProjectsView({ permissions, enabledModules, focusHint, onNotify 
       setAgendaEvents(colRes.agendaEvents);
       setOrgEvents(colRes.orgEvents);
       setSurveys(colRes.surveys);
+      setGuestFormCount(gfRes.forms.length);
       if (prRes.projects[0] && !selectedProjectId) {
         setSelectedProjectId(prRes.projects[0].id);
       }
@@ -471,6 +478,7 @@ export function ProjectsView({ permissions, enabledModules, focusHint, onNotify 
       onNotify(`${deleteTarget.label} deleted.`);
       deleteTarget.onAfterDelete?.();
       setDeleteTarget(null);
+      setGuestFormRefreshKey((k) => k + 1);
       await loadProjects();
     } catch (err) {
       setDeleteError(err instanceof Error ? err.message : 'Delete failed.');
@@ -526,6 +534,18 @@ export function ProjectsView({ permissions, enabledModules, focusHint, onNotify 
               </button>
               <button
                 type="button"
+                onClick={() => setTab('guest_forms')}
+                className={`px-3 py-1.5 text-xs font-medium rounded-md inline-flex items-center gap-1.5 whitespace-nowrap ${
+                  tab === 'guest_forms'
+                    ? 'bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100 shadow-xs'
+                    : 'text-zinc-600 dark:text-zinc-400'
+                }`}
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5" />
+                <span>Guest Forms ({guestFormCount})</span>
+              </button>
+              <button
+                type="button"
                 onClick={() => setTab('surveys')}
                 className={`px-3 py-1.5 text-xs font-medium rounded-md inline-flex items-center gap-1.5 whitespace-nowrap ${
                   tab === 'surveys'
@@ -537,6 +557,20 @@ export function ProjectsView({ permissions, enabledModules, focusHint, onNotify 
                 <span>Surveys ({surveys.length})</span>
               </button>
             </>
+          )}
+          {!showCollab && (
+            <button
+              type="button"
+              onClick={() => setTab('guest_forms')}
+              className={`px-3 py-1.5 text-xs font-medium rounded-md inline-flex items-center gap-1.5 whitespace-nowrap ${
+                tab === 'guest_forms'
+                  ? 'bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100 shadow-xs'
+                  : 'text-zinc-600 dark:text-zinc-400'
+              }`}
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5" />
+              <span>Guest Forms ({guestFormCount})</span>
+            </button>
           )}
         </div>
 
@@ -599,6 +633,16 @@ export function ProjectsView({ permissions, enabledModules, focusHint, onNotify 
             >
               <Plus className="w-3.5 h-3.5" />
               <span>Organize Event</span>
+            </button>
+          )}
+          {tab === 'guest_forms' && canWrite && (
+            <button
+              type="button"
+              onClick={() => setGuestFormCreateModal(true)}
+              className="px-4 py-2 rounded-lg bg-orange-700 hover:bg-orange-800 text-white text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>New Event Form</span>
             </button>
           )}
           {tab === 'surveys' && canWrite && (
@@ -904,6 +948,18 @@ export function ProjectsView({ permissions, enabledModules, focusHint, onNotify 
             </div>
           ))}
         </div>
+      ) : tab === 'guest_forms' ? (
+        <EventGuestFormsTab
+          permissions={permissions}
+          orgEvents={orgEvents}
+          createModalOpen={guestFormCreateModal}
+          onCloseCreateModal={() => setGuestFormCreateModal(false)}
+          onOpenCreateModal={() => setGuestFormCreateModal(true)}
+          onCountChange={setGuestFormCount}
+          refreshKey={guestFormRefreshKey}
+          onPromptDelete={promptDelete}
+          onNotify={onNotify}
+        />
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
           {surveys.map((s) => {

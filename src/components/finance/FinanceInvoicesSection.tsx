@@ -2,6 +2,7 @@ import { useMemo, useState, type FormEvent } from 'react';
 import {
   CheckCircle2,
   CreditCard,
+  FileDown,
   FileText,
   Pause,
   Pencil,
@@ -13,14 +14,17 @@ import {
 } from 'lucide-react';
 import { apiRequest } from '../../lib/api';
 import { formatCurrency, formatDate } from '../../lib/format';
+import { exportTableToPdf } from '../../lib/pdfExport';
 import type {
   AgingBucketSummary,
   BankAccount,
+  CurrencyPeriodRateItem,
   CurrencyRateItem,
   DocumentLine,
   Invoice,
   ProductItem,
   Project,
+  RecurringBillingFrequency,
   RecurringInvoiceItem,
   TaxRateItem,
   ThirdParty,
@@ -39,6 +43,8 @@ interface FinanceInvoicesSectionProps {
   products: ProductItem[];
   projects: Project[];
   currencies: CurrencyRateItem[];
+  periodRates?: CurrencyPeriodRateItem[];
+  baseCurrencyCode?: string;
   taxRates: TaxRateItem[];
   canWrite: boolean;
   canValidate: boolean;
@@ -59,6 +65,8 @@ export function FinanceInvoicesSection({
   products,
   projects,
   currencies,
+  periodRates = [],
+  baseCurrencyCode = 'USD',
   taxRates,
   canWrite,
   canValidate,
@@ -101,7 +109,7 @@ export function FinanceInvoicesSection({
   const [recTitle, setRecTitle] = useState('');
   const [recPartyId, setRecPartyId] = useState('');
   const [recProjectId, setRecProjectId] = useState('');
-  const [recFreq, setRecFreq] = useState<'monthly' | 'quarterly' | 'annual'>('monthly');
+  const [recFreq, setRecFreq] = useState<RecurringBillingFrequency>('monthly');
   const [recNextDate, setRecNextDate] = useState(new Date().toISOString().slice(0, 10));
   const [recCurrency, setRecCurrency] = useState('USD');
   const [recStatus, setRecStatus] = useState<RecurringInvoiceItem['status']>('active');
@@ -201,10 +209,42 @@ export function FinanceInvoicesSection({
     );
   }
 
+  function resolvePeriodFxRate(code: string, dateStr: string): { rate: number; periodLabel: string } {
+    const clean = code.toUpperCase();
+    if (clean === baseCurrencyCode.toUpperCase()) {
+      return { rate: 1, periodLabel: 'Base Currency' };
+    }
+    const periodMatch = periodRates.find(
+      (r) =>
+        r.currency_code.toUpperCase() === clean &&
+        r.effective_from <= dateStr &&
+        r.effective_to >= dateStr
+    );
+    if (periodMatch && periodMatch.exchange_rate > 0) {
+      return {
+        rate: periodMatch.exchange_rate,
+        periodLabel: periodMatch.period_code ? `${periodMatch.period_code} Period Rate` : 'Effective Schedule Rate',
+      };
+    }
+    const spot = currencies.find((c) => c.code.toUpperCase() === clean);
+    return {
+      rate: spot && spot.exchange_rate > 0 ? spot.exchange_rate : 1,
+      periodLabel: 'Default Spot Rate',
+    };
+  }
+
   function handleInvCurrencyChange(code: string) {
     setInvCurrency(code);
-    const match = currencies.find((c) => c.code === code);
-    if (match) setInvFxRate(String(match.exchange_rate));
+    const resolved = resolvePeriodFxRate(code, invIssueDate);
+    setInvFxRate(String(resolved.rate));
+  }
+
+  function handleInvIssueDateChange(dateStr: string) {
+    setInvIssueDate(dateStr);
+    if (!editingInvoice || editingInvoice.status === 'draft') {
+      const resolved = resolvePeriodFxRate(invCurrency, dateStr);
+      setInvFxRate(String(resolved.rate));
+    }
   }
 
   async function handleSaveInvoice(e: FormEvent) {
@@ -367,6 +407,61 @@ export function FinanceInvoicesSection({
     }
   }
 
+  function handleExportLedgerPdf() {
+    const today = new Date().toISOString().slice(0, 10);
+    const toBase = (inv: Invoice) => {
+      const rate = inv.exchange_rate && inv.exchange_rate > 0 ? inv.exchange_rate : 1;
+      return (inv.total_ttc || 0) / rate;
+    };
+    const totalBase = filteredInvoices.reduce((s, inv) => s + toBase(inv), 0);
+    const totalPaid = filteredInvoices.reduce((s, inv) => s + (inv.amount_paid || 0), 0);
+    const label = mode === 'customer' ? 'Accounts Receivable (Customer Invoices)' : 'Accounts Payable (Supplier Bills)';
+
+    exportTableToPdf({
+      title: `${label} Ledger`,
+      subtitle: 'Aging Summary & Filtered Subledger Register',
+      moduleLabel: 'Finance & Accounting',
+      filename: `kscat-${mode}-invoices-${today}.pdf`,
+      orientation: 'landscape',
+      metadata: [
+        { label: 'Status Filter', value: statusFilter === 'all' ? 'All Statuses' : statusFilter.toUpperCase() },
+        { label: 'Project Filter', value: projectFilter === 'all' ? 'All Projects' : projectFilter },
+        { label: 'Base Currency', value: baseCurrencyCode.toUpperCase() },
+        { label: 'Search Filter', value: search.trim() || 'None' },
+      ],
+      kpis: [
+        { label: mode === 'customer' ? 'Total Open AR' : 'Total Open AP', value: formatCurrency(aging.total), tone: 'accent' },
+        { label: 'Current (Not Due)', value: formatCurrency(aging.current), tone: 'positive' },
+        { label: '1-60 Days Overdue', value: formatCurrency(aging.days_1_30 + aging.days_31_60), tone: 'warning' },
+        { label: '61+ Days Overdue', value: formatCurrency(aging.days_61_plus), tone: aging.days_61_plus > 0 ? 'danger' : 'default' },
+      ],
+      columns: [
+        { header: 'Ref', key: 'ref', width: 24 },
+        { header: 'Counterparty', key: 'party_name' },
+        { header: 'Issue Date', format: (inv: Invoice) => formatDate(inv.issue_date), width: 22 },
+        { header: 'Due Date', format: (inv: Invoice) => formatDate(inv.due_date), width: 22 },
+        { header: 'CCY', format: (inv: Invoice) => (inv.currency || 'USD').toUpperCase(), width: 14 },
+        { header: 'Total (Doc)', align: 'right', format: (inv: Invoice) => formatMoneyWithCode(inv.total_ttc, inv.currency) },
+        { header: `Total (${baseCurrencyCode})`, align: 'right', format: (inv: Invoice) => formatCurrency(toBase(inv)) },
+        { header: 'Paid', align: 'right', format: (inv: Invoice) => formatMoneyWithCode(inv.amount_paid, inv.currency) },
+        { header: 'Status', format: (inv: Invoice) => inv.status.toUpperCase(), width: 20 },
+      ],
+      rows: filteredInvoices,
+      footerRow: [
+        'Totals',
+        `${filteredInvoices.length} Documents`,
+        '',
+        '',
+        '',
+        '',
+        formatCurrency(totalBase),
+        formatCurrency(totalPaid),
+        '',
+      ],
+    });
+    onNotify(`${mode === 'customer' ? 'Customer Invoices' : 'Supplier Bills'} PDF downloaded.`);
+  }
+
   return (
     <div className="space-y-5">
       {/* AR / AP Aging Schedule Summary */}
@@ -456,6 +551,15 @@ export function FinanceInvoicesSection({
         </div>
 
         <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={handleExportLedgerPdf}
+            disabled={filteredInvoices.length === 0}
+            className="inline-flex items-center gap-1.5 h-9 px-3 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-zinc-800 whitespace-nowrap shrink-0 disabled:opacity-50"
+          >
+            <FileDown className="w-3.5 h-3.5 shrink-0" />
+            <span>Export PDF</span>
+          </button>
           <button
             type="button"
             onClick={() => setShowRecurring((v) => !v)}
@@ -885,7 +989,7 @@ export function FinanceInvoicesSection({
               </select>
             </div>
             <div>
-              <label className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1">FX Rate (per 1 USD)</label>
+              <label className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1">FX Rate (per 1 {baseCurrencyCode})</label>
               <input
                 type="number"
                 step="0.0001"
@@ -902,7 +1006,7 @@ export function FinanceInvoicesSection({
                 type="date"
                 value={invIssueDate}
                 disabled={Boolean(editingInvoice && editingInvoice.status !== 'draft')}
-                onChange={(e) => setInvIssueDate(e.target.value)}
+                onChange={(e) => handleInvIssueDateChange(e.target.value)}
                 className="w-full h-9 px-2.5 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950 text-xs disabled:opacity-60"
               />
             </div>
@@ -916,6 +1020,23 @@ export function FinanceInvoicesSection({
               />
             </div>
           </div>
+
+          {invCurrency.toUpperCase() !== baseCurrencyCode.toUpperCase() && (
+            <div className="rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950/60 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="text-zinc-600 dark:text-zinc-400">
+                Multi-Currency Translation ({resolvePeriodFxRate(invCurrency, invIssueDate).periodLabel})
+              </span>
+              <span className="font-mono tabular-nums font-medium text-zinc-900 dark:text-zinc-100">
+                1 {baseCurrencyCode} = {(Number(invFxRate) || 1).toFixed(4)} {invCurrency} · Est. Base Equivalent:{' '}
+                {formatCurrency(
+                  invLines.reduce((sum, l) => {
+                    const net = (Number(l.qty) || 0) * (Number(l.unitPrice) || 0) * (1 - (Number(l.discountPct) || 0) / 100);
+                    return sum + net * (1 + (Number(l.taxRate) || 0) / 100);
+                  }, 0) / (Number(invFxRate) || 1)
+                )}
+              </span>
+            </div>
+          )}
 
           {(!editingInvoice || editingInvoice.status === 'draft') && (
             <div className="space-y-2">
@@ -1101,11 +1222,14 @@ export function FinanceInvoicesSection({
               <label className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1">Frequency</label>
               <select
                 value={recFreq}
-                onChange={(e) => setRecFreq(e.target.value as 'monthly' | 'quarterly' | 'annual')}
+                onChange={(e) => setRecFreq(e.target.value as RecurringBillingFrequency)}
                 className="w-full h-9 px-2.5 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950 text-xs"
               >
+                <option value="weekly">Weekly</option>
+                <option value="biweekly">Bi-Weekly</option>
                 <option value="monthly">Monthly</option>
                 <option value="quarterly">Quarterly</option>
+                <option value="semi_annual">Semi-Annual</option>
                 <option value="annual">Annual</option>
               </select>
             </div>

@@ -94,6 +94,7 @@ export const SCHEMA_SQL = `
     module TEXT NOT NULL,
     entity_ref TEXT NOT NULL DEFAULT '',
     details TEXT NOT NULL DEFAULT '',
+    changes_json TEXT NOT NULL DEFAULT '',
     ip_address TEXT NOT NULL DEFAULT '',
     severity TEXT NOT NULL DEFAULT 'info',
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
@@ -646,16 +647,42 @@ export const SCHEMA_SQL = `
     third_party_id INTEGER NOT NULL REFERENCES third_parties(id),
     project_id INTEGER,
     title TEXT NOT NULL,
-    frequency TEXT NOT NULL DEFAULT 'monthly' CHECK (frequency IN ('monthly', 'quarterly', 'annual')),
+    frequency TEXT NOT NULL DEFAULT 'monthly' CHECK (frequency IN ('weekly', 'biweekly', 'monthly', 'quarterly', 'semi_annual', 'annual')),
+    start_date TEXT NOT NULL DEFAULT '',
+    end_date TEXT NOT NULL DEFAULT '',
     next_run_date TEXT NOT NULL,
+    due_days INTEGER NOT NULL DEFAULT 30,
     currency TEXT NOT NULL DEFAULT 'USD',
     lines_json TEXT NOT NULL DEFAULT '[]',
+    subtotal_ht REAL NOT NULL DEFAULT 0,
+    tax_total REAL NOT NULL DEFAULT 0,
     total_ttc REAL NOT NULL DEFAULT 0,
+    auto_schedule INTEGER NOT NULL DEFAULT 1,
+    auto_validate INTEGER NOT NULL DEFAULT 0,
+    max_occurrences INTEGER,
+    occurrences_count INTEGER NOT NULL DEFAULT 0,
     status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'paused', 'ended')),
     last_generated_ref TEXT NOT NULL DEFAULT '',
+    last_run_at TEXT NOT NULL DEFAULT '',
     notes TEXT NOT NULL DEFAULT '',
     created_by TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+
+  CREATE TABLE IF NOT EXISTS recurring_invoice_runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    recurring_invoice_id INTEGER NOT NULL,
+    recurring_ref TEXT NOT NULL,
+    invoice_id INTEGER,
+    invoice_ref TEXT NOT NULL DEFAULT '',
+    scheduled_date TEXT NOT NULL,
+    executed_at TEXT NOT NULL DEFAULT (datetime('now')),
+    trigger_mode TEXT NOT NULL DEFAULT 'auto_schedule' CHECK (trigger_mode IN ('auto_schedule', 'manual')),
+    invoice_status TEXT NOT NULL DEFAULT 'draft',
+    amount_ttc REAL NOT NULL DEFAULT 0,
+    currency TEXT NOT NULL DEFAULT 'USD',
+    message TEXT NOT NULL DEFAULT '',
+    executed_by TEXT NOT NULL DEFAULT ''
   );
 
   CREATE TABLE IF NOT EXISTS donations (
@@ -778,6 +805,49 @@ export const SCHEMA_SQL = `
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
   );
 
+  CREATE TABLE IF NOT EXISTS event_guest_forms (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ref TEXT NOT NULL UNIQUE,
+    slug TEXT NOT NULL UNIQUE,
+    org_event_id INTEGER REFERENCES org_events(id) ON DELETE SET NULL,
+    event_name TEXT NOT NULL,
+    event_date_display TEXT NOT NULL,
+    event_start_date TEXT NOT NULL DEFAULT '',
+    event_end_date TEXT NOT NULL DEFAULT '',
+    venue TEXT NOT NULL DEFAULT '',
+    sheet_title TEXT NOT NULL DEFAULT 'CLIENT INFORMATION SHEET',
+    company_subtitle TEXT NOT NULL DEFAULT 'KS CROSS ASIA TECHNOLOGIES INC.',
+    show_logo INTEGER NOT NULL DEFAULT 1,
+    title_color TEXT NOT NULL DEFAULT '#EAB308',
+    date_color TEXT NOT NULL DEFAULT '#1D4ED8',
+    fields_json TEXT NOT NULL DEFAULT '[]',
+    status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'archived')),
+    created_by TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+
+  CREATE TABLE IF NOT EXISTS event_guest_submissions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ref TEXT NOT NULL UNIQUE,
+    form_id INTEGER NOT NULL REFERENCES event_guest_forms(id) ON DELETE CASCADE,
+    submitted_date TEXT NOT NULL,
+    company_name TEXT NOT NULL DEFAULT '',
+    last_name TEXT NOT NULL DEFAULT '',
+    first_name TEXT NOT NULL DEFAULT '',
+    contact_no TEXT NOT NULL DEFAULT '',
+    email TEXT NOT NULL DEFAULT '',
+    position TEXT NOT NULL DEFAULT '',
+    contact_person TEXT NOT NULL DEFAULT '',
+    interest_notes TEXT NOT NULL DEFAULT '',
+    responses_json TEXT NOT NULL DEFAULT '{}',
+    lead_status TEXT NOT NULL DEFAULT 'new' CHECK (lead_status IN ('new', 'contacted', 'qualified', 'converted_crm', 'archived')),
+    converted_party_id INTEGER REFERENCES third_parties(id) ON DELETE SET NULL,
+    source TEXT NOT NULL DEFAULT 'staff_entry',
+    created_by TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+
   CREATE TABLE IF NOT EXISTS employees (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     ref TEXT NOT NULL UNIQUE,
@@ -821,9 +891,38 @@ export const SCHEMA_SQL = `
     expense_date TEXT NOT NULL,
     amount REAL NOT NULL DEFAULT 0,
     tax_amount REAL NOT NULL DEFAULT 0,
+    currency TEXT NOT NULL DEFAULT 'USD',
+    exchange_rate REAL NOT NULL DEFAULT 1,
+    base_amount REAL NOT NULL DEFAULT 0,
+    department TEXT NOT NULL DEFAULT 'Operations',
+    department_head_email TEXT NOT NULL DEFAULT '',
+    merchant TEXT NOT NULL DEFAULT '',
+    receipt_ref TEXT NOT NULL DEFAULT '',
+    project_id INTEGER,
     description TEXT NOT NULL DEFAULT '',
     status TEXT NOT NULL DEFAULT 'submitted' CHECK (status IN ('draft', 'submitted', 'approved', 'paid', 'rejected')),
     approved_by TEXT NOT NULL DEFAULT '',
+    submitted_by_email TEXT NOT NULL DEFAULT '',
+    submitted_at TEXT NOT NULL DEFAULT '',
+    reviewed_by TEXT NOT NULL DEFAULT '',
+    reviewed_at TEXT NOT NULL DEFAULT '',
+    decision_notes TEXT NOT NULL DEFAULT '',
+    paid_at TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+
+  CREATE TABLE IF NOT EXISTS workflow_notifications (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    recipient_email TEXT NOT NULL DEFAULT '',
+    recipient_role TEXT NOT NULL DEFAULT '',
+    event_type TEXT NOT NULL CHECK (event_type IN ('expense_submitted', 'expense_approved', 'expense_rejected', 'expense_paid')),
+    entity_type TEXT NOT NULL DEFAULT 'expense_report',
+    entity_id INTEGER NOT NULL DEFAULT 0,
+    entity_ref TEXT NOT NULL DEFAULT '',
+    title TEXT NOT NULL,
+    message TEXT NOT NULL,
+    is_read INTEGER NOT NULL DEFAULT 0,
+    created_by TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
   );
 
@@ -1622,13 +1721,13 @@ export async function seedFinanceExtendedData(db: DbClient, actorEmail: string):
   const recCnt = (await db.prepare('SELECT COUNT(*) as cnt FROM recurring_invoices').get()) as { cnt: number };
   if (recCnt.cnt === 0) {
     const parties = (await db
-      .prepare("SELECT id, name FROM third_parties WHERE party_type IN ('customer', 'customer_supplier') ORDER BY id ASC LIMIT 2")
+      .prepare("SELECT id, name FROM third_parties WHERE party_type IN ('customer', 'customer_supplier') ORDER BY id ASC LIMIT 3")
       .all()) as Array<{ id: number; name: string }>;
     if (parties[0]) {
-      await db
+      const r1 = await db
         .prepare(
-          `INSERT INTO recurring_invoices (ref, invoice_type, third_party_id, project_id, title, frequency, next_run_date, currency, lines_json, total_ttc, status, last_generated_ref, notes, created_by)
-           VALUES (?, 'customer', ?, ?, '24/7 Industrial Telemetry SLA & Cloud Retention', 'monthly', '2026-12-01', 'USD', ?, 1152.0, 'active', 'IN2611-0001', 'Auto-billed monthly per contract CTR2611-0001.', ?)`
+          `INSERT INTO recurring_invoices (ref, invoice_type, third_party_id, project_id, title, frequency, start_date, end_date, next_run_date, due_days, currency, lines_json, subtotal_ht, tax_total, total_ttc, auto_schedule, auto_validate, max_occurrences, occurrences_count, status, last_generated_ref, last_run_at, notes, created_by)
+           VALUES (?, 'customer', ?, ?, '24/7 Industrial Telemetry SLA & Cloud Retention', 'monthly', '2026-10-01', '', '2026-11-28', 30, 'USD', ?, 960.0, 192.0, 1152.0, 1, 1, NULL, 2, 'active', 'IN2611-0001', '2026-10-28T09:00:00Z', 'Auto-billed monthly per enterprise SLA contract.', ?)`
         )
         .run(
           'REC2611-0001',
@@ -1637,12 +1736,18 @@ export async function seedFinanceExtendedData(db: DbClient, actorEmail: string):
           JSON.stringify([{ productId: null, ref: 'SRV-2002', label: 'Annual Telemetry Cloud License (Monthly SLA)', qty: 1, unitPrice: 960, discountPct: 0, taxRate: 20 }]),
           actorEmail
         );
+      await db
+        .prepare(
+          `INSERT INTO recurring_invoice_runs (recurring_invoice_id, recurring_ref, invoice_id, invoice_ref, scheduled_date, executed_at, trigger_mode, invoice_status, amount_ttc, currency, message, executed_by)
+           VALUES (?, 'REC2611-0001', NULL, 'IN2611-0001', '2026-10-28', '2026-10-28 09:00:00', 'auto_schedule', 'validated', 1152.0, 'USD', 'Auto-generated and validated monthly SLA billing.', ?)`
+        )
+        .run(Number(r1.lastInsertRowid), actorEmail);
     }
     if (parties[1]) {
       await db
         .prepare(
-          `INSERT INTO recurring_invoices (ref, invoice_type, third_party_id, project_id, title, frequency, next_run_date, currency, lines_json, total_ttc, status, last_generated_ref, notes, created_by)
-           VALUES (?, 'customer', ?, ?, 'Munich Depot Priority Hardware SLA', 'quarterly', '2027-01-01', 'EUR', ?, 2880.0, 'active', '', 'Quarterly recurring hardware support retainer.', ?)`
+          `INSERT INTO recurring_invoices (ref, invoice_type, third_party_id, project_id, title, frequency, start_date, end_date, next_run_date, due_days, currency, lines_json, subtotal_ht, tax_total, total_ttc, auto_schedule, auto_validate, max_occurrences, occurrences_count, status, last_generated_ref, notes, created_by)
+           VALUES (?, 'customer', ?, ?, 'Munich Depot Priority Hardware SLA', 'quarterly', '2026-10-01', '2027-12-31', '2027-01-01', 45, 'EUR', ?, 2400.0, 480.0, 2880.0, 1, 0, 8, 0, 'active', '', 'Quarterly recurring hardware support retainer.', ?)`
         )
         .run(
           'REC2611-0002',
@@ -1652,11 +1757,179 @@ export async function seedFinanceExtendedData(db: DbClient, actorEmail: string):
           actorEmail
         );
     }
+    if (parties[2]) {
+      await db
+        .prepare(
+          `INSERT INTO recurring_invoices (ref, invoice_type, third_party_id, project_id, title, frequency, start_date, end_date, next_run_date, due_days, currency, lines_json, subtotal_ht, tax_total, total_ttc, auto_schedule, auto_validate, max_occurrences, occurrences_count, status, last_generated_ref, notes, created_by)
+           VALUES (?, 'customer', ?, ?, 'Bi-Weekly Sensor Calibration & Managed Alerts', 'biweekly', '2026-11-01', '', '2026-11-25', 15, 'USD', ?, 750.0, 150.0, 900.0, 1, 0, NULL, 1, 'active', '', 'Bi-weekly managed monitoring retainer ready for scheduler run.', ?)`
+        )
+        .run(
+          'REC2611-0003',
+          parties[2].id,
+          null,
+          JSON.stringify([{ productId: null, ref: 'SRV-2003', label: 'Managed Calibration & Alert Telemetry Pack', qty: 3, unitPrice: 250, discountPct: 0, taxRate: 20 }]),
+          actorEmail
+        );
+    }
   }
 
   await seedBankReconciliationData(db, actorEmail);
   await seedFiscalBudgetsData(db, actorEmail);
   await seedCurrencyPeriodRatesData(db, actorEmail);
+  await seedExpenseWorkflowData(db, actorEmail);
+}
+
+export async function seedExpenseWorkflowData(db: DbClient, actorEmail: string): Promise<void> {
+  const emps = (await db
+    .prepare('SELECT id, ref, full_name, email, department, job_title FROM employees ORDER BY id ASC')
+    .all()) as Array<{
+    id: number;
+    ref: string;
+    full_name: string;
+    email: string;
+    department: string;
+    job_title: string;
+  }>;
+  if (emps.length === 0) return;
+
+  const emp1 = emps[0];
+  const emp2 = emps[1] ?? emps[0];
+  const headEmail =
+    (await db
+      .prepare("SELECT email FROM users WHERE is_active = 1 ORDER BY id ASC LIMIT 1")
+      .get()) as { email: string } | undefined;
+  const fallbackHead = headEmail?.email || actorEmail || emp2.email;
+
+  await db
+    .prepare(
+      `UPDATE expense_reports
+       SET currency = COALESCE(NULLIF(currency, ''), 'USD'),
+           exchange_rate = CASE WHEN exchange_rate <= 0 THEN 1 ELSE exchange_rate END,
+           base_amount = CASE WHEN base_amount <= 0 THEN ROUND(amount / (CASE WHEN exchange_rate > 0 THEN exchange_rate ELSE 1 END), 2) ELSE base_amount END,
+           department = CASE WHEN department IN ('', 'Operations') THEN COALESCE(NULLIF((SELECT department FROM employees e WHERE e.id = expense_reports.employee_id), ''), 'Field Engineering') ELSE department END,
+           department_head_email = CASE WHEN department_head_email = '' THEN ? ELSE department_head_email END,
+           merchant = CASE WHEN merchant = '' AND ref = 'EXP2611-0001' THEN 'United Airlines / Marriott Industrial' ELSE merchant END,
+           receipt_ref = CASE WHEN receipt_ref = '' AND ref = 'EXP2611-0001' THEN 'RCPT-88412' ELSE receipt_ref END,
+           submitted_by_email = CASE WHEN submitted_by_email = '' THEN COALESCE((SELECT email FROM employees e WHERE e.id = expense_reports.employee_id), '') ELSE submitted_by_email END,
+           submitted_at = CASE WHEN submitted_at = '' AND status != 'draft' THEN '2026-11-16T15:30:00Z' ELSE submitted_at END`
+    )
+    .run(fallbackHead);
+
+  const expCount = (await db.prepare('SELECT COUNT(*) as cnt FROM expense_reports').get()) as { cnt: number };
+  if (expCount.cnt <= 1) {
+    const firstProj = (await db.prepare('SELECT id FROM projects ORDER BY id ASC LIMIT 1').get()) as
+      | { id: number }
+      | undefined;
+
+    await db
+      .prepare(
+        `INSERT OR IGNORE INTO expense_reports
+         (ref, employee_id, category, expense_date, amount, tax_amount, currency, exchange_rate, base_amount, department, department_head_email, merchant, receipt_ref, project_id, description, status, approved_by, submitted_by_email, submitted_at, reviewed_by, reviewed_at, decision_notes, paid_at)
+         VALUES
+         ('EXP2611-0002', ?, 'Travel & Lodging', '2026-11-12', 368.0, 58.88, 'EUR', 0.92, 400.0, ?, ?, 'Deutsche Bahn & NH Munich Airport', 'RCPT-90214', ?, 'Munich depot EDI audit on-site engineering visit.', 'approved', ?, ?, '2026-11-12T18:10:00Z', ?, '2026-11-13T09:15:00Z', 'Approved per Munich audit travel policy.', ''),
+         ('EXP2611-0003', ?, 'Software & Cloud Tools', '2026-11-14', 149.0, 0.0, 'USD', 1.0, 149.0, ?, ?, 'CloudTrace SaaS Billing', 'RCPT-90401', NULL, 'Ad-hoc diagnostic seat upgrade for field bench.', 'rejected', ?, ?, '2026-11-14T11:20:00Z', ?, '2026-11-15T10:05:00Z', 'Duplicate SaaS seat charge; please route through central procurement PO.', ''),
+         ('EXP2611-0004', ?, 'Field Supplies & Calibration', '2026-11-10', 215.4, 21.54, 'USD', 1.0, 215.4, ?, ?, 'McMaster-Carr Industrial Supply', 'RCPT-88109', ?, 'PT1000 calibration probe thermal paste & shielded leads.', 'paid', ?, ?, '2026-11-10T14:40:00Z', ?, '2026-11-11T08:50:00Z', 'Approved and reimbursed via November payroll AP run.', '2026-11-18T11:00:00Z')`
+      )
+      .run(
+        emp2.id,
+        emp2.department,
+        fallbackHead,
+        firstProj?.id ?? null,
+        fallbackHead,
+        emp2.email,
+        fallbackHead,
+        emp1.id,
+        emp1.department,
+        fallbackHead,
+        fallbackHead,
+        emp1.email,
+        fallbackHead,
+        emp2.id,
+        emp2.department,
+        fallbackHead,
+        firstProj?.id ?? null,
+        fallbackHead,
+        emp2.email,
+        fallbackHead
+      );
+  }
+
+  const notifCnt = (await db.prepare('SELECT COUNT(*) as cnt FROM workflow_notifications').get()) as { cnt: number };
+  if (notifCnt.cnt === 0) {
+    const seededRows = (await db
+      .prepare('SELECT id, ref, employee_id, amount, currency, base_amount, department, department_head_email, submitted_by_email, status, decision_notes FROM expense_reports ORDER BY id ASC')
+      .all()) as Array<{
+      id: number;
+      ref: string;
+      employee_id: number;
+      amount: number;
+      currency: string;
+      base_amount: number;
+      department: string;
+      department_head_email: string;
+      submitted_by_email: string;
+      status: string;
+      decision_notes: string;
+    }>;
+
+    const insNotif = db.prepare(
+      `INSERT INTO workflow_notifications (recipient_email, recipient_role, event_type, entity_type, entity_id, entity_ref, title, message, is_read, created_by)
+       VALUES (?, ?, ?, 'expense_report', ?, ?, ?, ?, ?, ?)`
+    );
+
+    for (const row of seededRows) {
+      const baseAmt = row.base_amount > 0 ? row.base_amount : row.amount;
+      if (row.status === 'submitted') {
+        await insNotif.run(
+          row.department_head_email || fallbackHead,
+          'department_head',
+          'expense_submitted',
+          row.id,
+          row.ref,
+          `Expense ${row.ref} awaiting ${row.department} review`,
+          `${row.submitted_by_email || 'Employee'} submitted ${row.currency} ${row.amount.toFixed(2)} ($${baseAmt.toFixed(2)} base) for department head approval.`,
+          0,
+          row.submitted_by_email || actorEmail
+        );
+      } else if (row.status === 'approved') {
+        await insNotif.run(
+          row.submitted_by_email || emp2.email,
+          'employee',
+          'expense_approved',
+          row.id,
+          row.ref,
+          `Expense ${row.ref} approved`,
+          `Your ${row.department} expense claim (${row.currency} ${row.amount.toFixed(2)}) was approved for reimbursement.`,
+          0,
+          fallbackHead
+        );
+      } else if (row.status === 'rejected') {
+        await insNotif.run(
+          row.submitted_by_email || emp1.email,
+          'employee',
+          'expense_rejected',
+          row.id,
+          row.ref,
+          `Expense ${row.ref} rejected`,
+          `Reason: ${row.decision_notes || 'Please review policy requirements and resubmit.'}`,
+          0,
+          fallbackHead
+        );
+      } else if (row.status === 'paid') {
+        await insNotif.run(
+          row.submitted_by_email || emp2.email,
+          'employee',
+          'expense_paid',
+          row.id,
+          row.ref,
+          `Expense ${row.ref} reimbursed`,
+          `Settlement completed for ${row.currency} ${row.amount.toFixed(2)} ($${baseAmt.toFixed(2)}).`,
+          1,
+          fallbackHead
+        );
+      }
+    }
+  }
 }
 
 export async function seedCurrencyPeriodRatesData(db: DbClient, actorEmail: string): Promise<void> {
@@ -2562,7 +2835,244 @@ export async function seedSampleBusinessData(db: DbClient, actorEmail: string): 
   }
 
   (await seedExtendedBusinessData(db, actorEmail));
+  (await seedAdminAuditBaselineData(db, actorEmail));
+  (await seedEventGuestFormsData(db, actorEmail));
 }
+
+export const DEFAULT_GUEST_FORM_FIELDS = [
+  { id: 'fld_date', key: 'date', label: 'Date', type: 'date', required: true, placeholder: 'YYYY-MM-DD', tall: false },
+  { id: 'fld_company', key: 'company_name', label: 'Company Name', type: 'text', required: true, placeholder: 'Company or organization name', tall: false },
+  { id: 'fld_last_name', key: 'last_name', label: 'Last Name', type: 'text', required: true, placeholder: 'Family name / surname', tall: false },
+  { id: 'fld_first_name', key: 'first_name', label: 'First Name', type: 'text', required: true, placeholder: 'Given name', tall: false },
+  { id: 'fld_contact_no', key: 'contact_no', label: 'Contact no.', type: 'tel', required: false, placeholder: '+63 9XX XXX XXXX', tall: false },
+  { id: 'fld_email', key: 'email', label: 'Email', type: 'email', required: false, placeholder: 'guest@company.com', tall: false },
+  { id: 'fld_position', key: 'position', label: 'Position', type: 'text', required: false, placeholder: 'Job title / role', tall: false },
+  { id: 'fld_contact_person', key: 'contact_person', label: 'Contact Person In KSCAT', type: 'text', required: false, placeholder: 'Attending KSCAT representative', tall: false },
+  { id: 'fld_interest', key: 'interest_notes', label: 'Interest in Products / Discussion', type: 'textarea', required: false, placeholder: 'Products discussed, process equipment, automation needs, or follow-up notes', tall: true },
+];
+
+export async function seedEventGuestFormsData(db: DbClient, actorEmail: string): Promise<void> {
+  const existing = (await db.prepare('SELECT COUNT(*) as cnt FROM event_guest_forms').get()) as { cnt: number };
+  if (existing.cnt > 0) return;
+
+  const actor = actorEmail && actorEmail !== 'system-upgrade' ? actorEmail : 'admin@kscat-erp.example';
+  const orgEvt = (await db.prepare('SELECT id FROM org_events ORDER BY id ASC LIMIT 1').get()) as { id: number } | undefined;
+
+  const wofexRes = await db
+    .prepare(
+      `INSERT INTO event_guest_forms
+       (ref, slug, org_event_id, event_name, event_date_display, event_start_date, event_end_date, venue,
+        sheet_title, company_subtitle, show_logo, title_color, date_color, fields_json, status, created_by)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, 'active', ?)`
+    )
+    .run(
+      'EGF2611-0001',
+      'wofex-manila-2025',
+      null,
+      'WOFEX MANILA',
+      '6-9 AUGUST 2025',
+      '2025-08-06',
+      '2025-08-09',
+      'SMX Convention Center & World Trade Center, Manila',
+      'CLIENT INFORMATION SHEET',
+      'KS CROSS ASIA TECHNOLOGIES INC.',
+      '#EAB308',
+      '#1D4ED8',
+      JSON.stringify(DEFAULT_GUEST_FORM_FIELDS),
+      actor
+    );
+  const wofexId = Number(wofexRes.lastInsertRowid);
+
+  await db
+    .prepare(
+      `INSERT INTO event_guest_forms
+       (ref, slug, org_event_id, event_name, event_date_display, event_start_date, event_end_date, venue,
+        sheet_title, company_subtitle, show_logo, title_color, date_color, fields_json, status, created_by)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, 'active', ?)`
+    )
+    .run(
+      'EGF2611-0002',
+      'propak-telemetry-summit-2026',
+      orgEvt?.id ?? null,
+      'INDUSTRIAL TELEMETRY SUMMIT',
+      '12-14 DECEMBER 2026',
+      '2026-12-12',
+      '2026-12-14',
+      'Chicago Merchandise Mart',
+      'CLIENT INFORMATION SHEET',
+      'KS CROSS ASIA TECHNOLOGIES INC.',
+      '#EAB308',
+      '#1D4ED8',
+      JSON.stringify(DEFAULT_GUEST_FORM_FIELDS),
+      actor
+    );
+
+  const sampleSub1 = {
+    date: '2025-08-07',
+    company_name: 'Pacific Harvest Food Processing Corp.',
+    last_name: 'Reyes',
+    first_name: 'Clarissa',
+    contact_no: '+63 917 555 0142',
+    email: 'c.reyes@pacificharvest.ph',
+    position: 'Plant Engineering Manager',
+    contact_person: 'Iham',
+    interest_notes: 'Interested in sanitary tank fabrication, CIP piping installation, and PLC HMI upgrade for bottling line 2.',
+  };
+  await db
+    .prepare(
+      `INSERT INTO event_guest_submissions
+       (ref, form_id, submitted_date, company_name, last_name, first_name, contact_no, email, position, contact_person, interest_notes, responses_json, lead_status, source, created_by)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'qualified', 'staff_entry', ?)`
+    )
+    .run(
+      'GST2611-0001',
+      wofexId,
+      sampleSub1.date,
+      sampleSub1.company_name,
+      sampleSub1.last_name,
+      sampleSub1.first_name,
+      sampleSub1.contact_no,
+      sampleSub1.email,
+      sampleSub1.position,
+      sampleSub1.contact_person,
+      sampleSub1.interest_notes,
+      JSON.stringify(sampleSub1),
+      actor
+    );
+
+  const sampleSub2 = {
+    date: '2025-08-08',
+    company_name: 'Metro Dairy & Beverage Industries',
+    last_name: 'Villanueva',
+    first_name: 'Mateo',
+    contact_no: '+63 918 555 0188',
+    email: 'mvillanueva@metrodairy.com.ph',
+    position: 'Maintenance & Utilities Head',
+    contact_person: 'Iham',
+    interest_notes: 'Requesting quotation on Donaldson filtration elements and CinchSeal rotary shaft seals.',
+  };
+  await db
+    .prepare(
+      `INSERT INTO event_guest_submissions
+       (ref, form_id, submitted_date, company_name, last_name, first_name, contact_no, email, position, contact_person, interest_notes, responses_json, lead_status, source, created_by)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'new', 'public_kiosk', ?)`
+    )
+    .run(
+      'GST2611-0002',
+      wofexId,
+      sampleSub2.date,
+      sampleSub2.company_name,
+      sampleSub2.last_name,
+      sampleSub2.first_name,
+      sampleSub2.contact_no,
+      sampleSub2.email,
+      sampleSub2.position,
+      sampleSub2.contact_person,
+      sampleSub2.interest_notes,
+      JSON.stringify(sampleSub2),
+      'kiosk-guest'
+    );
+}
+
+export async function seedAdminAuditBaselineData(db: DbClient, actorEmail: string): Promise<void> {
+  const existingConfigAudit = (await db
+    .prepare(
+      `SELECT COUNT(*) as cnt
+       FROM audit_logs
+       WHERE action IN ('UPDATE_SECURITY_POLICY', 'UPDATE_SYSTEM_SETTINGS', 'UPDATE_ROLE_PERMISSIONS')`
+    )
+    .get()) as { cnt: number };
+  if (existingConfigAudit.cnt > 0) return;
+
+  const actor = actorEmail && actorEmail !== 'system-upgrade' ? actorEmail : 'admin@kscat-erp.example';
+  const entries: Array<{
+    action: string;
+    module: string;
+    entityRef: string;
+    details: string;
+    severity: 'info' | 'warning' | 'critical';
+    changes: Array<{ field: string; before: unknown; after: unknown }>;
+  }> = [
+    {
+      action: 'UPDATE_SECURITY_POLICY',
+      module: 'admin',
+      entityRef: 'security_policy',
+      details: 'Hardened brute-force lockout threshold and minimum password length policy.',
+      severity: 'warning',
+      changes: [
+        { field: 'max_failed_attempts', before: 10, after: 5 },
+        { field: 'lockout_minutes', before: 5, after: 15 },
+        { field: 'min_password_length', before: 8, after: 10 },
+      ],
+    },
+    {
+      action: 'UPDATE_SYSTEM_SETTINGS',
+      module: 'admin',
+      entityRef: 'KSCAT-ERP',
+      details: 'Configured organization identity, corporate TIN, default reporting currency (USD), and Net 30 payment terms.',
+      severity: 'info',
+      changes: [
+        { field: 'company_name', before: '', after: 'KS Cross Asia Technologies Inc.' },
+        { field: 'default_currency', before: 'EUR', after: 'USD' },
+        { field: 'default_tax_rate', before: 0, after: 12 },
+        { field: 'default_payment_terms', before: 'Due on Receipt', after: 'Net 30' },
+      ],
+    },
+    {
+      action: 'UPDATE_ROLE_PERMISSIONS',
+      module: 'admin',
+      entityRef: 'finance_manager',
+      details: 'Configured Finance Manager RBAC matrix grants and enabled billing validation authority.',
+      severity: 'warning',
+      changes: [
+        { field: 'billing.validate', before: false, after: true },
+        { field: 'billing.record_payment', before: false, after: true },
+        { field: 'audit.read', before: false, after: true },
+      ],
+    },
+    {
+      action: 'ENABLE_MODULE',
+      module: 'admin',
+      entityRef: 'accounting',
+      details: 'Activated General Accounting & Double-Entry Ledger ERP module.',
+      severity: 'info',
+      changes: [{ field: 'enabled', before: 'disabled', after: 'enabled' }],
+    },
+    {
+      action: 'UPDATE_INTEGRATION',
+      module: 'admin',
+      entityRef: 'ldap',
+      details: 'Configured LDAPS directory endpoint (ldap.internal.corp:636) with read-only bind account.',
+      severity: 'warning',
+      changes: [
+        { field: 'host', before: '', after: 'ldap.internal.corp' },
+        { field: 'port', before: 389, after: 636 },
+      ],
+    },
+  ];
+
+  for (const item of entries) {
+    await writeAuditLog(db, {
+      userId: null,
+      userEmail: actor,
+      action: item.action,
+      module: item.module,
+      entityRef: item.entityRef,
+      details: item.details,
+      ipAddress: '127.0.0.1',
+      severity: item.severity,
+      changes: item.changes,
+    });
+  }
+}
+
+export interface AuditChangeDiff {
+  field: string;
+  before: unknown;
+  after: unknown;
+}
+
+const SENSITIVE_AUDIT_FIELD_RE = /(password|secret|token|recovery|hash|apikey|api_key)/i;
 
 export async function writeAuditLog(
   db: DbClient,
@@ -2573,13 +3083,23 @@ export async function writeAuditLog(
     module: string;
     entityRef?: string;
     details?: string;
+    changes?: AuditChangeDiff[];
     ipAddress?: string;
     severity?: 'info' | 'warning' | 'critical';
   }
 ): Promise<void> {
+  const safeChanges = Array.isArray(params.changes) && params.changes.length > 0
+    ? params.changes.map((c) =>
+        SENSITIVE_AUDIT_FIELD_RE.test(c.field)
+          ? { field: c.field, before: '[redacted]', after: '[redacted]' }
+          : c
+      )
+    : [];
+  const changesJson = safeChanges.length > 0 ? JSON.stringify(safeChanges) : '';
+
   (await db.prepare(
-    `INSERT INTO audit_logs (user_id, user_email, action, module, entity_ref, details, ip_address, severity)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+    `INSERT INTO audit_logs (user_id, user_email, action, module, entity_ref, details, changes_json, ip_address, severity)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
   ).run(
     params.userId ?? null,
     params.userEmail,
@@ -2587,6 +3107,7 @@ export async function writeAuditLog(
     params.module,
     params.entityRef ?? '',
     params.details ?? '',
+    changesJson,
     params.ipAddress ?? '',
     params.severity ?? 'info'
   ));
@@ -2652,6 +3173,13 @@ export async function initDatabase(db: DbClient): Promise<void> {
       await db.prepare('SELECT id FROM bank_statement_lines LIMIT 1').get();
       await db.prepare('SELECT id FROM fiscal_budgets LIMIT 1').get();
       await db.prepare('SELECT id FROM currency_period_rates LIMIT 1').get();
+      await db.prepare('SELECT currency, base_amount, department, department_head_email, decision_notes FROM expense_reports LIMIT 1').get();
+      await db.prepare('SELECT id FROM workflow_notifications LIMIT 1').get();
+      await db.prepare('SELECT start_date, due_days, auto_schedule, auto_validate, occurrences_count FROM recurring_invoices LIMIT 1').get();
+      await db.prepare('SELECT id FROM recurring_invoice_runs LIMIT 1').get();
+      await db.prepare('SELECT changes_json FROM audit_logs LIMIT 1').get();
+      await db.prepare('SELECT id FROM event_guest_forms LIMIT 1').get();
+      await db.prepare('SELECT id FROM event_guest_submissions LIMIT 1').get();
       if (row) {
         d1IsolateSchemaReady = true;
         initializedDbs.add(db);
@@ -2665,6 +3193,7 @@ export async function initDatabase(db: DbClient): Promise<void> {
   await db.exec(SCHEMA_SQL);
 
   // Safe additive migrations for existing databases
+  await ensureColumn(db, 'audit_logs', 'changes_json', "TEXT NOT NULL DEFAULT ''");
   await ensureColumn(db, 'users', 'phone', "TEXT NOT NULL DEFAULT ''");
   await ensureColumn(db, 'users', 'job_title', "TEXT NOT NULL DEFAULT ''");
   await ensureColumn(db, 'users', 'department', "TEXT NOT NULL DEFAULT ''");
@@ -2695,6 +3224,92 @@ export async function initDatabase(db: DbClient): Promise<void> {
   await ensureColumn(db, 'employees', 'emergency_contact', "TEXT NOT NULL DEFAULT ''");
   await ensureColumn(db, 'employees', 'job_history_json', "TEXT NOT NULL DEFAULT '[]'");
   await ensureColumn(db, 'employees', 'tax_documents_json', "TEXT NOT NULL DEFAULT '[]'");
+  await ensureColumn(db, 'expense_reports', 'currency', "TEXT NOT NULL DEFAULT 'USD'");
+  await ensureColumn(db, 'expense_reports', 'exchange_rate', 'REAL NOT NULL DEFAULT 1');
+  await ensureColumn(db, 'expense_reports', 'base_amount', 'REAL NOT NULL DEFAULT 0');
+  await ensureColumn(db, 'expense_reports', 'department', "TEXT NOT NULL DEFAULT 'Operations'");
+  await ensureColumn(db, 'expense_reports', 'department_head_email', "TEXT NOT NULL DEFAULT ''");
+  await ensureColumn(db, 'expense_reports', 'merchant', "TEXT NOT NULL DEFAULT ''");
+  await ensureColumn(db, 'expense_reports', 'receipt_ref', "TEXT NOT NULL DEFAULT ''");
+  await ensureColumn(db, 'expense_reports', 'project_id', 'INTEGER');
+  await ensureColumn(db, 'expense_reports', 'submitted_by_email', "TEXT NOT NULL DEFAULT ''");
+  await ensureColumn(db, 'expense_reports', 'submitted_at', "TEXT NOT NULL DEFAULT ''");
+  await ensureColumn(db, 'expense_reports', 'reviewed_by', "TEXT NOT NULL DEFAULT ''");
+  await ensureColumn(db, 'expense_reports', 'reviewed_at', "TEXT NOT NULL DEFAULT ''");
+  await ensureColumn(db, 'expense_reports', 'decision_notes', "TEXT NOT NULL DEFAULT ''");
+  await ensureColumn(db, 'expense_reports', 'paid_at', "TEXT NOT NULL DEFAULT ''");
+  await ensureColumn(db, 'recurring_invoices', 'start_date', "TEXT NOT NULL DEFAULT ''");
+  await ensureColumn(db, 'recurring_invoices', 'end_date', "TEXT NOT NULL DEFAULT ''");
+  await ensureColumn(db, 'recurring_invoices', 'due_days', 'INTEGER NOT NULL DEFAULT 30');
+  await ensureColumn(db, 'recurring_invoices', 'auto_schedule', 'INTEGER NOT NULL DEFAULT 1');
+  await ensureColumn(db, 'recurring_invoices', 'auto_validate', 'INTEGER NOT NULL DEFAULT 0');
+  await ensureColumn(db, 'recurring_invoices', 'max_occurrences', 'INTEGER');
+  await ensureColumn(db, 'recurring_invoices', 'occurrences_count', 'INTEGER NOT NULL DEFAULT 0');
+  await ensureColumn(db, 'recurring_invoices', 'last_run_at', "TEXT NOT NULL DEFAULT ''");
+  await ensureColumn(db, 'recurring_invoices', 'subtotal_ht', 'REAL NOT NULL DEFAULT 0');
+  await ensureColumn(db, 'recurring_invoices', 'tax_total', 'REAL NOT NULL DEFAULT 0');
+
+  // Upgrade legacy recurring_invoices CHECK constraint if created with only (monthly, quarterly, annual)
+  try {
+    const recSchema = (await db
+      .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'recurring_invoices'")
+      .get()) as { sql?: string } | undefined;
+    if (recSchema?.sql && !recSchema.sql.includes("'weekly'")) {
+      await db.exec('BEGIN');
+      try {
+        await db.exec(`
+          CREATE TABLE recurring_invoices_v2 (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            ref TEXT NOT NULL UNIQUE,
+            invoice_type TEXT NOT NULL DEFAULT 'customer' CHECK (invoice_type IN ('customer', 'supplier')),
+            third_party_id INTEGER NOT NULL REFERENCES third_parties(id),
+            project_id INTEGER,
+            title TEXT NOT NULL,
+            frequency TEXT NOT NULL DEFAULT 'monthly' CHECK (frequency IN ('weekly', 'biweekly', 'monthly', 'quarterly', 'semi_annual', 'annual')),
+            start_date TEXT NOT NULL DEFAULT '',
+            end_date TEXT NOT NULL DEFAULT '',
+            next_run_date TEXT NOT NULL,
+            due_days INTEGER NOT NULL DEFAULT 30,
+            currency TEXT NOT NULL DEFAULT 'USD',
+            lines_json TEXT NOT NULL DEFAULT '[]',
+            subtotal_ht REAL NOT NULL DEFAULT 0,
+            tax_total REAL NOT NULL DEFAULT 0,
+            total_ttc REAL NOT NULL DEFAULT 0,
+            auto_schedule INTEGER NOT NULL DEFAULT 1,
+            auto_validate INTEGER NOT NULL DEFAULT 0,
+            max_occurrences INTEGER,
+            occurrences_count INTEGER NOT NULL DEFAULT 0,
+            status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'paused', 'ended')),
+            last_generated_ref TEXT NOT NULL DEFAULT '',
+            last_run_at TEXT NOT NULL DEFAULT '',
+            notes TEXT NOT NULL DEFAULT '',
+            created_by TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL DEFAULT (datetime('now'))
+          );
+          INSERT INTO recurring_invoices_v2 (
+            id, ref, invoice_type, third_party_id, project_id, title, frequency,
+            start_date, end_date, next_run_date, due_days, currency, lines_json,
+            subtotal_ht, tax_total, total_ttc, auto_schedule, auto_validate,
+            max_occurrences, occurrences_count, status, last_generated_ref, last_run_at, notes, created_by, created_at
+          )
+          SELECT
+            id, ref, invoice_type, third_party_id, project_id, title, frequency,
+            start_date, end_date, next_run_date, due_days, currency, lines_json,
+            subtotal_ht, tax_total, total_ttc, auto_schedule, auto_validate,
+            max_occurrences, occurrences_count, status, last_generated_ref, last_run_at, notes, created_by, created_at
+          FROM recurring_invoices;
+          DROP TABLE recurring_invoices;
+          ALTER TABLE recurring_invoices_v2 RENAME TO recurring_invoices;
+        `);
+        await db.exec('COMMIT');
+      } catch (migErr) {
+        await db.exec('ROLLBACK');
+        throw migErr;
+      }
+    }
+  } catch {
+    // Ignore if sqlite_master is unavailable in specific driver environments
+  }
 
   await ensureDefaults(db);
 
@@ -2706,6 +3321,9 @@ export async function initDatabase(db: DbClient): Promise<void> {
     await seedBankReconciliationData(db, 'system-upgrade');
     await seedFiscalBudgetsData(db, 'system-upgrade');
     await seedCurrencyPeriodRatesData(db, 'system-upgrade');
+    await seedExpenseWorkflowData(db, 'system-upgrade');
+    await seedAdminAuditBaselineData(db, 'system-upgrade');
+    await seedEventGuestFormsData(db, 'system-upgrade');
   }
 
   if (db.dialect === 'd1') {

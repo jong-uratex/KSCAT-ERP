@@ -3,6 +3,7 @@ import {
   ArrowRight,
   CheckCircle2,
   ClipboardList,
+  FileDown,
   FileSignature,
   FileText,
   PackagePlus,
@@ -17,6 +18,7 @@ import {
 } from 'lucide-react';
 import { apiRequest, can } from '../lib/api';
 import { formatCurrency, formatDate } from '../lib/format';
+import { exportTableToPdf } from '../lib/pdfExport';
 import type {
   ContractItem,
   DocumentLine,
@@ -875,6 +877,159 @@ export function CommerceView({ permissions, enabledModules, focusHint, onNotify 
       : tp.party_type !== 'supplier'
   );
 
+  function handleExportPdf() {
+    const today = new Date().toISOString().slice(0, 10);
+    if (tab === 'proposals') {
+      const total = proposals.reduce((s, p) => s + (p.total_ttc || 0), 0);
+      exportTableToPdf({
+        title: 'Commercial Proposals Register',
+        subtitle: 'Customer Quotes, Validity Dates & Signature Status',
+        moduleLabel: 'Commerce · Proposals',
+        filename: `kscat-proposals-${today}.pdf`,
+        orientation: 'landscape',
+        columns: [
+          { header: 'Ref', key: 'ref', width: 24 },
+          { header: 'Customer', key: 'customer_name' },
+          { header: 'Title', key: 'title' },
+          { header: 'Issue Date', format: (p: Proposal) => formatDate(p.issue_date), width: 22 },
+          { header: 'Valid Until', format: (p: Proposal) => formatDate(p.valid_until), width: 22 },
+          { header: 'Total (TTC)', align: 'right', format: (p: Proposal) => formatCurrency(p.total_ttc) },
+          { header: 'Status', format: (p: Proposal) => p.status.toUpperCase(), width: 20 },
+        ],
+        rows: proposals,
+        footerRow: ['Totals', `${proposals.length} Proposals`, '', '', '', formatCurrency(total), ''],
+      });
+    } else if (tab === 'sales_orders') {
+      const total = salesOrders.reduce((s, o) => s + (o.total_ttc || 0), 0);
+      exportTableToPdf({
+        title: 'Sales Orders Register',
+        subtitle: 'Confirmed Customer Orders & Fulfillment Status',
+        moduleLabel: 'Commerce · Sales Orders',
+        filename: `kscat-sales-orders-${today}.pdf`,
+        orientation: 'landscape',
+        columns: [
+          { header: 'Ref', key: 'ref', width: 24 },
+          { header: 'Customer', key: 'customer_name' },
+          { header: 'Source Proposal', format: (o: SalesOrder) => o.proposal_ref || '-', width: 24 },
+          { header: 'Order Date', format: (o: SalesOrder) => formatDate(o.order_date), width: 24 },
+          { header: 'Total (TTC)', align: 'right', format: (o: SalesOrder) => formatCurrency(o.total_ttc) },
+          { header: 'Status', format: (o: SalesOrder) => o.status.toUpperCase(), width: 22 },
+        ],
+        rows: salesOrders,
+        footerRow: ['Totals', `${salesOrders.length} Orders`, '', '', formatCurrency(total), ''],
+      });
+    } else if (tab === 'purchase_orders') {
+      const total = purchaseOrders.reduce((s, po) => s + (po.total_ttc || 0), 0);
+      exportTableToPdf({
+        title: 'Purchase Orders Register',
+        subtitle: 'Supplier Procurement Orders & Receiving Status',
+        moduleLabel: 'Commerce · Purchasing',
+        filename: `kscat-purchase-orders-${today}.pdf`,
+        orientation: 'landscape',
+        columns: [
+          { header: 'Ref', key: 'ref', width: 24 },
+          { header: 'Supplier', key: 'supplier_name' },
+          { header: 'Incoterm', format: (po: PurchaseOrder) => po.incoterm || '-', width: 18 },
+          { header: 'Order Date', format: (po: PurchaseOrder) => formatDate(po.order_date), width: 24 },
+          { header: 'Expected Date', format: (po: PurchaseOrder) => formatDate(po.expected_date), width: 24 },
+          { header: 'Total (TTC)', align: 'right', format: (po: PurchaseOrder) => formatCurrency(po.total_ttc) },
+          { header: 'Status', format: (po: PurchaseOrder) => po.status.toUpperCase(), width: 22 },
+        ],
+        rows: purchaseOrders,
+        footerRow: ['Totals', `${purchaseOrders.length} POs`, '', '', '', formatCurrency(total), ''],
+      });
+    } else if (tab === 'opportunities') {
+      const total = opportunities.reduce((s, o) => s + (o.amount || 0), 0);
+      exportTableToPdf({
+        title: 'Sales Pipeline & Opportunities',
+        subtitle: 'Lead Qualification, Expected Value & Close Forecast',
+        moduleLabel: 'Commerce · Pipeline',
+        filename: `kscat-opportunities-${today}.pdf`,
+        columns: [
+          { header: 'Ref', key: 'ref', width: 22 },
+          { header: 'Opportunity', key: 'title' },
+          { header: 'Account', key: 'party_name' },
+          { header: 'Close Date', format: (o: OpportunityItem) => formatDate(o.close_date), width: 24 },
+          { header: 'Amount', align: 'right', format: (o: OpportunityItem) => formatCurrency(o.amount) },
+          { header: 'Prob.', align: 'right', format: (o: OpportunityItem) => `${o.probability}%`, width: 16 },
+          { header: 'Stage', format: (o: OpportunityItem) => o.stage.toUpperCase(), width: 22 },
+        ],
+        rows: opportunities,
+        footerRow: ['Totals', `${opportunities.length} Leads`, '', '', formatCurrency(total), '', ''],
+      });
+    } else if (tab === 'contracts') {
+      const total = contracts.reduce((s, c) => s + (c.recurring_amount || 0), 0);
+      exportTableToPdf({
+        title: 'Service & Subscription Contracts',
+        subtitle: 'Recurring Commercial Agreements',
+        moduleLabel: 'Commerce · Contracts',
+        filename: `kscat-contracts-${today}.pdf`,
+        columns: [
+          { header: 'Ref', key: 'ref', width: 22 },
+          { header: 'Contract Title', key: 'title' },
+          { header: 'Customer', key: 'customer_name' },
+          { header: 'Cycle', format: (c: ContractItem) => c.billing_cycle.toUpperCase(), width: 22 },
+          { header: 'Amount', align: 'right', format: (c: ContractItem) => formatCurrency(c.recurring_amount) },
+          { header: 'Status', format: (c: ContractItem) => c.status.toUpperCase(), width: 20 },
+        ],
+        rows: contracts,
+        footerRow: ['Totals', `${contracts.length} Contracts`, '', '', formatCurrency(total), ''],
+      });
+    } else if (tab === 'shipments') {
+      exportTableToPdf({
+        title: 'Outbound Shipments & Logistics',
+        subtitle: 'Carrier Tracking & Dispatch Weights',
+        moduleLabel: 'Commerce · Shipping',
+        filename: `kscat-shipments-${today}.pdf`,
+        columns: [
+          { header: 'Ref', key: 'ref', width: 22 },
+          { header: 'Sales Order', key: 'order_ref', width: 24 },
+          { header: 'Carrier', key: 'carrier' },
+          { header: 'Tracking #', key: 'tracking_number' },
+          { header: 'Ship Date', format: (s: ShipmentItem) => formatDate(s.ship_date), width: 24 },
+          { header: 'Weight (kg)', align: 'right', format: (s: ShipmentItem) => String(s.weight_kg), width: 20 },
+          { header: 'Status', format: (s: ShipmentItem) => s.status.replace('_', ' ').toUpperCase(), width: 22 },
+        ],
+        rows: shipments,
+      });
+    } else if (tab === 'interventions') {
+      exportTableToPdf({
+        title: 'Field Service Interventions',
+        subtitle: 'Scheduled On-Site & Remote Engineering Hours',
+        moduleLabel: 'Commerce · Interventions',
+        filename: `kscat-interventions-${today}.pdf`,
+        columns: [
+          { header: 'Ref', key: 'ref', width: 22 },
+          { header: 'Intervention', key: 'title' },
+          { header: 'Customer', key: 'customer_name' },
+          { header: 'Technician', key: 'technician_name' },
+          { header: 'Date', format: (iv: InterventionItem) => formatDate(iv.scheduled_date), width: 24 },
+          { header: 'Hours', align: 'right', format: (iv: InterventionItem) => String(iv.duration_hours), width: 16 },
+          { header: 'Status', format: (iv: InterventionItem) => iv.status.toUpperCase(), width: 20 },
+        ],
+        rows: interventions,
+      });
+    } else {
+      exportTableToPdf({
+        title: 'Supplier Pricing Requests (RFQs)',
+        subtitle: 'Sourcing Quotations & Procurement Deadlines',
+        moduleLabel: 'Commerce · RFQs',
+        filename: `kscat-supplier-rfqs-${today}.pdf`,
+        columns: [
+          { header: 'Ref', key: 'ref', width: 22 },
+          { header: 'RFQ Title', key: 'title' },
+          { header: 'Supplier', key: 'supplier_name' },
+          { header: 'Incoterm', key: 'incoterm', width: 18 },
+          { header: 'Deadline', format: (r: SupplierRfq) => formatDate(r.deadline_date), width: 24 },
+          { header: 'Estimated Total', align: 'right', format: (r: SupplierRfq) => formatCurrency(r.estimated_total) },
+          { header: 'Status', format: (r: SupplierRfq) => r.status.toUpperCase(), width: 20 },
+        ],
+        rows: rfqs,
+      });
+    }
+    onNotify('Commercial document PDF downloaded.');
+  }
+
   return (
     <div className="space-y-5">
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
@@ -986,6 +1141,14 @@ export function CommerceView({ permissions, enabledModules, focusHint, onNotify 
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={handleExportPdf}
+            className="px-3 py-2 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-zinc-800 inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+          >
+            <FileDown className="w-3.5 h-3.5" />
+            <span>Export PDF</span>
+          </button>
           {tab === 'opportunities' && canSalesWrite && (
             <button
               type="button"
