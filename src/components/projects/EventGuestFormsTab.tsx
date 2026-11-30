@@ -30,7 +30,23 @@ import type {
   PermissionMap,
 } from '../../types/erp';
 import { Modal } from '../Modal';
+import { FeatureGuide } from '../FeatureGuide';
 import { StatusText } from '../StatusText';
+
+const GUEST_FORM_MODE_GUIDES: Record<BuilderSubMode, { title: string; description: string }> = {
+  collect: {
+    title: 'Client Information Sheet Entry',
+    description: 'Record trade show or booth visitor details using the live registration sheet format, or launch full-screen Booth Kiosk Mode.',
+  },
+  builder: {
+    title: 'Sheet Layout & Field Customizer',
+    description: 'Customize the event banner, colors, company subtitle, and custom table rows, or download a printable blank PDF sheet.',
+  },
+  submissions: {
+    title: 'Collected Guest Leads',
+    description: 'Search, review, and export registered event guests to CSV/PDF, or convert attendees into CRM customer records.',
+  },
+};
 import {
   ClientInformationSheet,
   exportClientInformationSheetPdf,
@@ -796,6 +812,11 @@ export function EventGuestFormsTab({
                   </button>
                 )}
               </div>
+
+              <FeatureGuide
+                title={GUEST_FORM_MODE_GUIDES[subMode].title}
+                description={GUEST_FORM_MODE_GUIDES[subMode].description}
+              />
 
               {/* 1. COLLECT GUEST DATA */}
               {subMode === 'collect' && (

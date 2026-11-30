@@ -28,7 +28,39 @@ import type {
   PermissionMap,
 } from '../types/erp';
 import { ConfirmDeleteModal, Modal } from './Modal';
+import { FeatureGuide, ModuleHeader } from './FeatureGuide';
 import { StatusText } from './StatusText';
+
+const TOOLS_TAB_GUIDES: Record<ToolsTab, { title: string; description: string }> = {
+  edm: {
+    title: 'Electronic Document Management (EDM)',
+    description: 'Store, organize by folder and tag, preview, and download shared operational files and policy documents.',
+  },
+  bookmarks: {
+    title: 'Shared Team Bookmarks',
+    description: 'Curate quick-access links to internal portals, vendor documentation, and frequently used tools.',
+  },
+  data: {
+    title: 'Data Import & Bulk Export',
+    description: 'Export ERP tables as CSV or import structured batches into customers, products, and catalog records.',
+  },
+  campaigns: {
+    title: 'Mass Email Campaigns',
+    description: 'Draft announcements and newsletter blasts, manage recipient segments, and dispatch campaign runs.',
+  },
+  collector: {
+    title: 'Inbound Email Collector',
+    description: 'Inspect captured inbound messages and convert incoming inquiries into CRM or support records.',
+  },
+  rss: {
+    title: 'Industry & Partner RSS Feeds',
+    description: 'Subscribe to external news or supplier feeds and browse recent updates directly inside the workspace.',
+  },
+  ai: {
+    title: 'Workspace AI Copilot',
+    description: 'Draft executive summaries, email copy, or operational checklists using your ERP workspace context.',
+  },
+};
 
 interface WorkspaceToolsViewProps {
   permissions: PermissionMap;
@@ -418,6 +450,11 @@ export function WorkspaceToolsView({ permissions, enabledModules, onNotify }: Wo
 
   return (
     <div className="space-y-5">
+      <ModuleHeader
+        title="Documents, Data & Workspace Tools"
+        description="Manage shared files, team bookmarks, CSV data imports/exports, mass emailing, inbound mail collection, RSS feeds, and AI drafting."
+      />
+
       <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4">
         <div className="inline-flex flex-wrap items-center gap-1 p-1 rounded-lg bg-zinc-200/70 dark:bg-zinc-800 self-start">
           {availableTabs.map(({ key, label, Icon }) => (
@@ -482,6 +519,13 @@ export function WorkspaceToolsView({ permissions, enabledModules, onNotify }: Wo
           </div>
         )}
       </div>
+
+      {currentTab && (
+        <FeatureGuide
+          title={TOOLS_TAB_GUIDES[currentTab].title}
+          description={TOOLS_TAB_GUIDES[currentTab].description}
+        />
+      )}
 
       {loading ? (
         <div className="p-8 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 text-center text-sm text-zinc-500">

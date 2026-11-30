@@ -4,7 +4,19 @@ import { apiRequest } from '../../lib/api';
 import { formatDate } from '../../lib/format';
 import type { CandidateItem, EmployeeItem, JobPosting, OnboardingTaskItem } from '../../types/erp';
 import { Modal } from '../Modal';
+import { FeatureGuide } from '../FeatureGuide';
 import { StatusText } from '../StatusText';
+
+const RECRUITMENT_TAB_GUIDES: Record<'recruitment' | 'onboarding', { title: string; description: string }> = {
+  recruitment: {
+    title: 'Open Positions & Candidate Pipeline',
+    description: 'Publish active job requisitions, track applicants from initial screening through offer acceptance, and manage hiring notes.',
+  },
+  onboarding: {
+    title: 'New-Hire Digital Onboarding Checklist',
+    description: 'Assign tax, IT equipment, and orientation tasks to new employees and track completion progress.',
+  },
+};
 
 interface HrRecruitmentOnboardingSectionProps {
   employees: EmployeeItem[];
@@ -305,6 +317,11 @@ export function HrRecruitmentOnboardingSection({
           </div>
         )}
       </div>
+
+      <FeatureGuide
+        title={RECRUITMENT_TAB_GUIDES[subTab].title}
+        description={RECRUITMENT_TAB_GUIDES[subTab].description}
+      />
 
       {subTab === 'recruitment' && (
         <div className="space-y-6">

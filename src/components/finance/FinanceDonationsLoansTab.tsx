@@ -182,7 +182,10 @@ export function FinanceDonationsLoansTab({
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 overflow-hidden">
           <div className="px-5 py-3.5 border-b border-zinc-200 dark:border-zinc-800 flex items-center justify-between gap-2">
-            <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">Donations &amp; Grants</h3>
+            <div>
+              <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">Donations &amp; Grants</h3>
+              <p className="text-[11px] text-zinc-500">Record pledged grants or charitable contributions and mark disbursements as received.</p>
+            </div>
             {canWrite && (
               <button
                 type="button"
@@ -259,7 +262,10 @@ export function FinanceDonationsLoansTab({
 
         <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 overflow-hidden">
           <div className="px-5 py-3.5 border-b border-zinc-200 dark:border-zinc-800 flex items-center justify-between gap-2">
-            <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">Loans &amp; Credit Facilities</h3>
+            <div>
+              <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">Loans &amp; Credit Facilities</h3>
+              <p className="text-[11px] text-zinc-500">Monitor active debt principal, interest APR, and scheduled repayments.</p>
+            </div>
             {canWrite && (
               <button
                 type="button"

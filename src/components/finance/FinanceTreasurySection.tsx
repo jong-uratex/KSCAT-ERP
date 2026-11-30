@@ -4,8 +4,20 @@ import { apiRequest } from '../../lib/api';
 import { formatCurrency, formatDate } from '../../lib/format';
 import type { BankAccount, BankTransaction, SepaBatch } from '../../types/erp';
 import { Modal } from '../Modal';
+import { FeatureGuide } from '../FeatureGuide';
 import { StatusText } from '../StatusText';
 import { downloadCsvBlob } from './financeHelpers';
+
+const TREASURY_TAB_GUIDES: Record<'ledger' | 'sepa', { title: string; description: string }> = {
+  ledger: {
+    title: 'Bank Accounts & Treasury Ledger',
+    description: 'Monitor consolidated cash across checking and cash accounts, post treasury debits/credits, and mark statement items reconciled.',
+  },
+  sepa: {
+    title: 'SEPA ISO 20022 Payment Batches',
+    description: 'Assemble outbound credit transfers or direct debit batches, track execution status, and preview pain.001 / pain.008 XML payloads.',
+  },
+};
 
 interface FinanceTreasurySectionProps {
   accounts: BankAccount[];
@@ -367,6 +379,11 @@ export function FinanceTreasurySection({
           )}
         </div>
       </div>
+
+      <FeatureGuide
+        title={TREASURY_TAB_GUIDES[subTab].title}
+        description={TREASURY_TAB_GUIDES[subTab].description}
+      />
 
       {subTab === 'ledger' ? (
         <>

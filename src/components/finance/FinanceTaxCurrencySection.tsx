@@ -22,8 +22,24 @@ import type {
   TaxRateItem,
 } from '../../types/erp';
 import { Modal } from '../Modal';
+import { FeatureGuide } from '../FeatureGuide';
 import { StatusText } from '../StatusText';
 import { downloadCsvBlob } from './financeHelpers';
+
+const TAX_FX_TAB_GUIDES: Record<'taxes' | 'currencies' | 'margins', { title: string; description: string }> = {
+  taxes: {
+    title: 'Configured VAT & Sales Tax Codes',
+    description: 'Define sales and purchase tax percentages, toggle active frameworks, and export configured tax tables.',
+  },
+  currencies: {
+    title: 'Multi-Currency Accounting & FX Revaluation',
+    description: 'Set your base currency, manage period booking/closing FX rates, test date conversions, and post unrealized FX revaluation.',
+  },
+  margins: {
+    title: 'Commercial Margins & VAT Position',
+    description: 'Compare net sales revenue against supplier purchases and inspect net VAT collected versus deductible tax credits.',
+  },
+};
 
 interface MarginStats {
   revenue_ht: number;
@@ -513,6 +529,11 @@ export function FinanceTaxCurrencySection({
           )}
         </div>
       </div>
+
+      <FeatureGuide
+        title={TAX_FX_TAB_GUIDES[subTab].title}
+        description={TAX_FX_TAB_GUIDES[subTab].description}
+      />
 
       {subTab === 'taxes' && (
         <div className="space-y-5">

@@ -13036,6 +13036,7 @@ END:VEVENT`
     required: boolean;
     placeholder: string;
     options?: string[];
+    width?: 'full' | 'half';
     crmMapping?:
       | 'company_name'
       | 'full_name'
@@ -13110,6 +13111,7 @@ END:VEVENT`
           required: Boolean(obj.required),
           placeholder: String(obj.placeholder ?? '').trim(),
           ...(type === 'select' ? { options } : {}),
+          width: obj.width === 'half' ? 'half' : 'full',
           crmMapping,
         };
       })
@@ -13899,13 +13901,15 @@ END:VEVENT`
     + '.kf-card{background:' + bg + ';color:' + fg + ';border:1px solid ' + border + ';border-radius:' + cardRadius + ';padding:24px;box-sizing:border-box;max-width:640px;}'
     + '.kf-h{margin:0 0 6px;font-size:18px;font-weight:700;line-height:1.3;}'
     + '.kf-p{margin:0 0 18px;font-size:13px;color:' + muted + ';line-height:1.5;}'
-    + '.kf-grid{display:grid;gap:14px;}'
+    + '.kf-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;}'
+    + '@media (max-width:520px){.kf-grid{grid-template-columns:1fr;}}'
+    + '.kf-full{grid-column:1 / -1;}'
     + '.kf-lbl{display:block;font-size:12px;font-weight:600;margin-bottom:5px;}'
     + '.kf-req{color:#dc2626;margin-left:2px;}'
     + '.kf-in{width:100%;box-sizing:border-box;padding:9px 12px;font-size:13px;font-family:inherit;color:' + fg + ';background:' + inputBg + ';border:1px solid ' + border + ';border-radius:' + radius + ';outline:none;}'
     + '.kf-in:focus{border-color:' + cfg.accentColor + ';box-shadow:0 0 0 2px ' + cfg.accentColor + '33;}'
     + '.kf-chk{display:flex;align-items:center;gap:8px;font-size:13px;cursor:pointer;}'
-    + '.kf-btn{margin-top:6px;padding:10px 18px;font-size:13px;font-weight:600;color:#fff;background:' + cfg.accentColor + ';border:none;border-radius:' + radius + ';cursor:pointer;}'
+    + '.kf-btn{grid-column:1 / -1;justify-self:start;margin-top:6px;padding:10px 18px;font-size:13px;font-weight:600;color:#fff;background:' + cfg.accentColor + ';border:none;border-radius:' + radius + ';cursor:pointer;}'
     + '.kf-btn:disabled{opacity:0.6;cursor:wait;}'
     + '.kf-err{padding:10px 12px;border-radius:' + radius + ';background:#fef2f2;color:#b91c1c;border:1px solid #fecaca;font-size:12px;margin-bottom:12px;}'
     + '.kf-ok{padding:18px;border-radius:' + radius + ';background:' + (dark ? '#052e16' : '#ecfdf5') + ';color:' + (dark ? '#86efac' : '#065f46') + ';border:1px solid ' + (dark ? '#166534' : '#a7f3d0') + ';font-size:13px;line-height:1.5;}';
@@ -13920,6 +13924,7 @@ END:VEVENT`
   var controls = {};
   cfg.fields.forEach(function(fld){
     var wrap = document.createElement('div');
+    if (fld.width !== 'half') wrap.className = 'kf-full';
     if (fld.type === 'checkbox') {
       var chkLbl = document.createElement('label'); chkLbl.className = 'kf-chk';
       var chk = document.createElement('input'); chk.type = 'checkbox'; chk.required = !!fld.required;

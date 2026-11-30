@@ -4,8 +4,20 @@ import { apiRequest } from '../../lib/api';
 import { formatCurrency, formatDate } from '../../lib/format';
 import type { EmployeeItem, JobHistoryEntry, PayslipItem, TaxDocumentEntry } from '../../types/erp';
 import { Modal } from '../Modal';
+import { FeatureGuide } from '../FeatureGuide';
 import { StatusText } from '../StatusText';
 import { downloadPayslipDocument, parseJobHistory, parseTaxDocuments } from './hrHelpers';
+
+const STAFF_VIEW_GUIDES: Record<'directory' | 'self_service', { title: string; description: string }> = {
+  directory: {
+    title: 'Employee Master Directory',
+    description: 'Search staff by department, role, or reference code, inspect salary and leave balances, and manage employment contracts.',
+  },
+  self_service: {
+    title: 'Employee Self-Service Portal',
+    description: 'Update personal contact and direct deposit details, maintain job history entries, and download personal payslips and tax forms.',
+  },
+};
 
 interface HrStaffSelfServiceSectionProps {
   employees: EmployeeItem[];
@@ -308,6 +320,11 @@ export function HrStaffSelfServiceSection({
           )}
         </div>
       </div>
+
+      <FeatureGuide
+        title={STAFF_VIEW_GUIDES[subView].title}
+        description={STAFF_VIEW_GUIDES[subView].description}
+      />
 
       {subView === 'directory' && (
         <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 overflow-x-auto">

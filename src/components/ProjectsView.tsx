@@ -15,9 +15,37 @@ import type {
   ThirdParty,
 } from '../types/erp';
 import { ConfirmDeleteModal, Modal } from './Modal';
+import { FeatureGuide, ModuleHeader } from './FeatureGuide';
 import { StatusText } from './StatusText';
 import { EventGuestFormsTab } from './projects/EventGuestFormsTab';
 import { ProjectsCalendarTab } from './projects/ProjectsCalendarTab';
+
+const PROJECTS_TAB_GUIDES: Record<'projects' | 'calendar' | 'agenda' | 'events' | 'guest_forms' | 'surveys', { title: string; description: string }> = {
+  projects: {
+    title: 'Projects & Task Boards',
+    description: 'Select a project on the left to inspect its budget, logged hours, and deliverables, or add and update project tasks.',
+  },
+  calendar: {
+    title: 'Interactive Schedule Calendar',
+    description: 'View project deadlines, tasks, and agenda events on a monthly grid and drag and drop items to reschedule.',
+  },
+  agenda: {
+    title: 'Team Agenda & iCal Sync',
+    description: 'Schedule company meetings and milestones, and import or export .ics / .vcs calendar files.',
+  },
+  events: {
+    title: 'Company Events & Trade Shows',
+    description: 'Plan exhibitions, briefings, and corporate events with venue, capacity, and registration tracking.',
+  },
+  guest_forms: {
+    title: 'Event Guest Registration Forms',
+    description: 'Build event check-in sheets modeled on the Client Information Sheet, collect visitor leads, and export attendee records.',
+  },
+  surveys: {
+    title: 'Feedback Surveys & Polls',
+    description: 'Create internal or external questionnaires, toggle survey availability, and review collected responses.',
+  },
+};
 
 interface ProjectsViewProps {
   permissions: PermissionMap;
@@ -493,6 +521,11 @@ export function ProjectsView({ permissions, enabledModules, focusHint, onNotify 
 
   return (
     <div className="space-y-5">
+      <ModuleHeader
+        title="Projects, Agenda & Events"
+        description="Coordinate project delivery, task milestones, drag-and-drop calendars, company events, guest registration sheets, and surveys."
+      />
+
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div className="inline-flex flex-wrap items-center gap-1 p-1 rounded-lg bg-zinc-200/70 dark:bg-zinc-800 self-start">
           <button
@@ -692,6 +725,11 @@ export function ProjectsView({ permissions, enabledModules, focusHint, onNotify 
           )}
         </div>
       </div>
+
+      <FeatureGuide
+        title={PROJECTS_TAB_GUIDES[tab].title}
+        description={PROJECTS_TAB_GUIDES[tab].description}
+      />
 
       {loading ? (
         <div className="p-8 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 text-center text-sm text-zinc-500">

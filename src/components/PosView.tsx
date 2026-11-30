@@ -3,6 +3,7 @@ import { Barcode, CreditCard, Minus, Plus, Printer, Search, ShoppingBag, Trash2 
 import { apiRequest, can } from '../lib/api';
 import { formatCurrency } from '../lib/format';
 import type { BankAccount, PermissionMap, ProductItem, ThirdParty, Warehouse } from '../types/erp';
+import { FeatureGuide, ModuleHeader } from './FeatureGuide';
 import { Modal } from './Modal';
 
 interface PosViewProps {
@@ -128,8 +129,17 @@ export function PosView({ permissions, onNotify }: PosViewProps) {
   }
 
   return (
-    <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-      {/* Left Catalog & Barcode Scanner */}
+    <div className="space-y-5">
+      <ModuleHeader
+        title="TakePOS Quick Checkout Register"
+        description="Scan barcodes or search SKUs to build a point-of-sale basket, adjust item quantities, and settle counter payments with instant stock deduction."
+      />
+      <FeatureGuide
+        title="Point-of-Sale Workflow"
+        description="Click any product tile or press Enter on an exact barcode/SKU to add units to the cart, select the customer, warehouse, and cash/bank drawer, then click Complete POS Sale to record payment and generate a printable receipt."
+      />
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+        {/* Left Catalog & Barcode Scanner */}
       <div className="lg:col-span-7 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center gap-3">
           <div className="relative flex-1">
@@ -408,6 +418,7 @@ export function PosView({ permissions, onNotify }: PosViewProps) {
           </div>
         )}
       </Modal>
+    </div>
     </div>
   );
 }

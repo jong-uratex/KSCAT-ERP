@@ -25,6 +25,7 @@ import type {
   Project,
 } from '../../types/erp';
 import { Modal } from '../Modal';
+import { FeatureGuide } from '../FeatureGuide';
 import { StatusText } from '../StatusText';
 import { downloadCsvBlob, formatMoneyWithCode } from './financeHelpers';
 
@@ -47,6 +48,25 @@ interface FinanceAccountingSectionProps {
 }
 
 type AccountingSubTab = 'ledger' | 'statements' | 'periods' | 'assets';
+
+const ACCOUNTING_TAB_GUIDES: Record<AccountingSubTab, { title: string; description: string }> = {
+  ledger: {
+    title: 'Chart of Accounts & Manual Journal',
+    description: 'Maintain GL account codes and balances, post balanced double-entry journals, or reverse erroneous postings.',
+  },
+  statements: {
+    title: 'Trial Balance, P&L & Balance Sheet',
+    description: 'Review live aggregated financial statements and export formatted Trial Balance CSV or statutory PDF reports.',
+  },
+  periods: {
+    title: 'Fiscal Periods & Closing Locks',
+    description: 'Define accounting date ranges and lock closed fiscal periods to prevent backdated modifications.',
+  },
+  assets: {
+    title: 'Fixed Assets Register & Depreciation',
+    description: 'Register capitalized assets with useful life rules and run monthly depreciation postings directly to the GL.',
+  },
+};
 
 export function FinanceAccountingSection({
   accounts,
@@ -655,6 +675,11 @@ export function FinanceAccountingSection({
           )}
         </div>
       </div>
+
+      <FeatureGuide
+        title={ACCOUNTING_TAB_GUIDES[subTab].title}
+        description={ACCOUNTING_TAB_GUIDES[subTab].description}
+      />
 
       {subTab === 'ledger' && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">

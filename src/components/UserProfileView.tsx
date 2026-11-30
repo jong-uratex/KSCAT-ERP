@@ -14,6 +14,7 @@ import { apiRequest } from '../lib/api';
 import { formatDateTime } from '../lib/format';
 import type { SecurityPolicy, UserProfile, UserSessionInfo } from '../types/erp';
 import { Modal } from './Modal';
+import { ModuleHeader } from './FeatureGuide';
 import { StatusText } from './StatusText';
 
 interface UserProfileViewProps {
@@ -190,6 +191,11 @@ export function UserProfileView({ currentUser, onUserUpdated, onNotify }: UserPr
 
   return (
     <div className="space-y-6">
+      <ModuleHeader
+        title="My Profile & Account Security"
+        description="Update your contact details and timezone, rotate your password, configure TOTP multi-factor authentication, and manage active sessions."
+      />
+
       {/* Identity Overview Header */}
       <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div className="flex items-center gap-4">
@@ -221,11 +227,16 @@ export function UserProfileView({ currentUser, onUserUpdated, onNotify }: UserPr
           onSubmit={handleSaveProfile}
           className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-6 space-y-4"
         >
-          <div className="flex items-center gap-2">
-            <User className="w-4 h-4 text-orange-600 dark:text-orange-400" />
-            <h3 className="text-base font-semibold text-zinc-900 dark:text-zinc-100">
-              Personal Details
-            </h3>
+          <div>
+            <div className="flex items-center gap-2">
+              <User className="w-4 h-4 text-orange-600 dark:text-orange-400" />
+              <h3 className="text-base font-semibold text-zinc-900 dark:text-zinc-100">
+                Personal Details
+              </h3>
+            </div>
+            <p className="text-xs text-zinc-500 mt-1">
+              Keep your display name, direct phone, department, and timezone up to date across all modules.
+            </p>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">

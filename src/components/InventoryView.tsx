@@ -13,6 +13,7 @@ import type {
   StockMovement,
   Warehouse,
 } from '../types/erp';
+import { FeatureGuide, ModuleHeader } from './FeatureGuide';
 import { ConfirmDeleteModal, Modal } from './Modal';
 import { StatusText } from './StatusText';
 
@@ -31,6 +32,37 @@ function renderBarcodeBars(code: string): number[] {
   }
   return bars;
 }
+
+const INVENTORY_TAB_GUIDES: Record<
+  'catalog' | 'warehouses' | 'lots' | 'variants' | 'movements',
+  { title: string; description: string }
+> = {
+  catalog: {
+    title: 'Product & Service Catalog',
+    description:
+      'Maintain physical SKUs and billable services with cost and sell pricing, tax rates, minimum stock alerts, and printable barcode labels.',
+  },
+  warehouses: {
+    title: 'Warehouses & Stock Matrix',
+    description:
+      'Configure storage locations and review real-time inventory balances broken down per SKU across every warehouse.',
+  },
+  lots: {
+    title: 'Lots & Serial Traceability',
+    description:
+      'Register manufacturing batch numbers, serial ranges, expiration dates, and available or quarantined quantities per warehouse.',
+  },
+  variants: {
+    title: 'Product Variants & Attributes',
+    description:
+      'Create SKU variations by color, size, or specification with individual price deltas and dedicated stock counts.',
+  },
+  movements: {
+    title: 'Stock Movements & Ledger',
+    description:
+      'Audit and adjust inventory receipts, outbound dispatches, inter-warehouse transfers, and manual count corrections.',
+  },
+};
 
 export function InventoryView({ permissions, focusHint, onNotify }: InventoryViewProps) {
   const [tab, setTab] = useState<'catalog' | 'warehouses' | 'lots' | 'variants' | 'movements'>('catalog');
@@ -554,6 +586,10 @@ export function InventoryView({ permissions, focusHint, onNotify }: InventoryVie
 
   return (
     <div className="space-y-5">
+      <ModuleHeader
+        title="Products, Warehouses & Stock"
+        description="Manage product and service catalogs, barcodes, multi-warehouse stock levels, batch/serial traceability, variants, and inventory movements."
+      />
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div className="inline-flex flex-wrap items-center p-1 rounded-lg bg-zinc-200/70 dark:bg-zinc-800 self-start">
           <button
@@ -683,6 +719,11 @@ export function InventoryView({ permissions, focusHint, onNotify }: InventoryVie
           )}
         </div>
       </div>
+
+      <FeatureGuide
+        title={INVENTORY_TAB_GUIDES[tab].title}
+        description={INVENTORY_TAB_GUIDES[tab].description}
+      />
 
       {/* Content */}
       <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 overflow-hidden">

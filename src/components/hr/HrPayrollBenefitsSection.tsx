@@ -11,8 +11,24 @@ import type {
   PayslipItem,
 } from '../../types/erp';
 import { Modal } from '../Modal';
+import { FeatureGuide } from '../FeatureGuide';
 import { StatusText } from '../StatusText';
 import { downloadPayslipDocument } from './hrHelpers';
+
+const PAYROLL_TAB_GUIDES: Record<'payroll' | 'benefits' | 'expenses', { title: string; description: string }> = {
+  payroll: {
+    title: 'Payroll Batches & Individual Payslips',
+    description: 'Execute monthly payroll runs with tax/social deductions, edit individual payslips, and download printable PDF statements.',
+  },
+  benefits: {
+    title: 'Benefit Plans & Employee Enrollments',
+    description: 'Configure health, retirement, or allowance plans and track employer/employee contributions per enrolled staff member.',
+  },
+  expenses: {
+    title: 'Employee Expense Claims',
+    description: 'Submit travel or operational reimbursement claims and approve, pay, or reject pending expense reports.',
+  },
+};
 
 interface HrPayrollBenefitsSectionProps {
   employees: EmployeeItem[];
@@ -430,6 +446,11 @@ export function HrPayrollBenefitsSection({
           </div>
         )}
       </div>
+
+      <FeatureGuide
+        title={PAYROLL_TAB_GUIDES[subTab].title}
+        description={PAYROLL_TAB_GUIDES[subTab].description}
+      />
 
       {subTab === 'payroll' && (
         <div className="space-y-5">

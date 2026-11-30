@@ -36,6 +36,7 @@ import type {
   ThirdParty,
   Warehouse,
 } from '../types/erp';
+import { FeatureGuide, ModuleHeader } from './FeatureGuide';
 import { ConfirmDeleteModal, Modal } from './Modal';
 import { StatusText } from './StatusText';
 
@@ -57,6 +58,49 @@ type CommerceTab =
   | 'purchase_orders';
 
 const INCOTERMS = ['EXW', 'FCA', 'FAS', 'FOB', 'CFR', 'CIF', 'CPT', 'CIP', 'DAP', 'DPU', 'DDP'];
+
+const COMMERCE_TAB_GUIDES: Record<CommerceTab, { title: string; description: string }> = {
+  opportunities: {
+    title: 'Sales Leads & Opportunities',
+    description:
+      'Track qualified deals by stage, win probability, projected revenue, and expected close date across your commercial pipeline.',
+  },
+  proposals: {
+    title: 'Commercial Proposals & Quotes',
+    description:
+      'Prepare itemized customer quotes with Incoterms, capture online client signatures, and convert accepted proposals directly into sales orders.',
+  },
+  sales_orders: {
+    title: 'Customer Sales Orders',
+    description:
+      'Manage confirmed customer orders, track warehouse fulfillment status, and generate customer invoices from completed orders.',
+  },
+  contracts: {
+    title: 'Recurring Service Contracts',
+    description:
+      'Administer ongoing customer retainers and subscription cycles and generate cycle invoices into Billing on demand.',
+  },
+  shipments: {
+    title: 'Outbound Shipping & Dispatch',
+    description:
+      'Create dispatch records linked to sales orders with carrier names, tracking numbers, parcel weights, and delivery status updates.',
+  },
+  interventions: {
+    title: 'Field Service Interventions',
+    description:
+      'Schedule on-site or remote engineering visits, assign technicians, and log service hours for customer installations and maintenance.',
+  },
+  rfqs: {
+    title: 'Supplier Pricing Requests (RFQs)',
+    description:
+      'Request and compare supplier quotes with target Incoterms and deadlines, then convert winning RFQs directly into Purchase Orders.',
+  },
+  purchase_orders: {
+    title: 'Supplier Purchase Orders',
+    description:
+      'Issue vendor purchase orders, receive ordered stock into your selected warehouse, and convert approved POs into supplier bills.',
+  },
+};
 
 export function CommerceView({ permissions, enabledModules, focusHint, onNotify }: CommerceViewProps) {
   const canSalesRead = can(permissions, 'sales', 'read') && enabledModules.sales !== false;
@@ -1032,6 +1076,10 @@ export function CommerceView({ permissions, enabledModules, focusHint, onNotify 
 
   return (
     <div className="space-y-5">
+      <ModuleHeader
+        title="Proposals, Orders & Purchasing"
+        description="Run quote-to-cash sales pipelines, customer orders, contracts, dispatch logistics, field interventions, and supplier procurement."
+      />
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div className="inline-flex flex-wrap items-center gap-1 p-1 rounded-lg bg-zinc-200/70 dark:bg-zinc-800 self-start">
           {canSalesRead && (
@@ -1231,6 +1279,11 @@ export function CommerceView({ permissions, enabledModules, focusHint, onNotify 
           )}
         </div>
       </div>
+
+      <FeatureGuide
+        title={COMMERCE_TAB_GUIDES[tab].title}
+        description={COMMERCE_TAB_GUIDES[tab].description}
+      />
 
       <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 overflow-hidden">
         {loading ? (

@@ -16,6 +16,7 @@ import { ArrowRight, PackageCheck } from 'lucide-react';
 import { apiRequest } from '../lib/api';
 import { formatCurrency, formatDate, formatDateTime } from '../lib/format';
 import type { DashboardPayload } from '../types/erp';
+import { ModuleHeader } from './FeatureGuide';
 import { StatusText } from './StatusText';
 
 interface DashboardViewProps {
@@ -259,6 +260,10 @@ export function DashboardView({ onNavigate }: DashboardViewProps) {
 
   return (
     <div className="space-y-6">
+      <ModuleHeader
+        title="Executive Operations Dashboard"
+        description="Monitor live treasury cash, open receivables and payables, active projects, pending event guest leads, and 6-month financial trends."
+      />
       {/* Primary 4-Column Financial KPI Strip */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
         <div className="p-5 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900">
@@ -749,14 +754,19 @@ export function DashboardView({ onNavigate }: DashboardViewProps) {
       {/* Watchlist Row: Pending Guest Registrations + Stock Replenishment Alerts */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <div className="p-6 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900">
-          <div className="flex items-center justify-between gap-3 mb-4">
-            <h3 className="text-base font-semibold text-zinc-900 dark:text-zinc-100">
-              Pending Event Guest Follow-Ups
-            </h3>
+          <div className="flex items-start justify-between gap-3 mb-4">
+            <div>
+              <h3 className="text-base font-semibold text-zinc-900 dark:text-zinc-100">
+                Pending Event Guest Follow-Ups
+              </h3>
+              <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                Recent trade show and event client sheets awaiting review or CRM conversion
+              </p>
+            </div>
             <button
               type="button"
               onClick={() => onNavigate('projects')}
-              className="text-xs font-medium text-orange-700 dark:text-orange-400 hover:underline whitespace-nowrap"
+              className="text-xs font-medium text-orange-700 dark:text-orange-400 hover:underline whitespace-nowrap shrink-0"
             >
               Guest Forms
             </button>
@@ -794,14 +804,19 @@ export function DashboardView({ onNavigate }: DashboardViewProps) {
 
         {/* Low Stock Alert Panel */}
         <div className="p-6 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 flex flex-col">
-          <div className="flex items-center justify-between gap-3 mb-4">
-            <h3 className="text-base font-semibold text-zinc-900 dark:text-zinc-100">
-              Stock Replenishment Alerts
-            </h3>
+          <div className="flex items-start justify-between gap-3 mb-4">
+            <div>
+              <h3 className="text-base font-semibold text-zinc-900 dark:text-zinc-100">
+                Stock Replenishment Alerts
+              </h3>
+              <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                Tracked physical SKUs that have fallen below their minimum reorder threshold
+              </p>
+            </div>
             <button
               type="button"
               onClick={() => onNavigate('inventory')}
-              className="text-xs font-medium text-orange-700 dark:text-orange-400 hover:underline whitespace-nowrap"
+              className="text-xs font-medium text-orange-700 dark:text-orange-400 hover:underline whitespace-nowrap shrink-0"
             >
               Inventory
             </button>
@@ -843,14 +858,19 @@ export function DashboardView({ onNavigate }: DashboardViewProps) {
       {/* Bottom Grids: Pending Invoices + Audit Feed */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <div className="p-6 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900">
-          <div className="flex items-center justify-between gap-3 mb-4">
-            <h3 className="text-base font-semibold text-zinc-900 dark:text-zinc-100">
-              Pending Invoices & Bills
-            </h3>
+          <div className="flex items-start justify-between gap-3 mb-4">
+            <div>
+              <h3 className="text-base font-semibold text-zinc-900 dark:text-zinc-100">
+                Pending Invoices & Bills
+              </h3>
+              <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                Unpaid customer invoices and supplier bills sorted by due balance
+              </p>
+            </div>
             <button
               type="button"
               onClick={() => onNavigate('billing')}
-              className="text-xs font-medium text-orange-700 dark:text-orange-400 hover:underline"
+              className="text-xs font-medium text-orange-700 dark:text-orange-400 hover:underline shrink-0"
             >
               View All
             </button>
@@ -896,14 +916,19 @@ export function DashboardView({ onNavigate }: DashboardViewProps) {
         </div>
 
         <div className="p-6 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900">
-          <div className="flex items-center justify-between gap-3 mb-4">
-            <h3 className="text-base font-semibold text-zinc-900 dark:text-zinc-100">
-              Recent Activity & Security Events
-            </h3>
+          <div className="flex items-start justify-between gap-3 mb-4">
+            <div>
+              <h3 className="text-base font-semibold text-zinc-900 dark:text-zinc-100">
+                Recent Activity & Security Events
+              </h3>
+              <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                Latest administrative updates, authentication events, and configuration changes
+              </p>
+            </div>
             <button
               type="button"
               onClick={() => onNavigate('settings')}
-              className="text-xs font-medium text-orange-700 dark:text-orange-400 hover:underline"
+              className="text-xs font-medium text-orange-700 dark:text-orange-400 hover:underline shrink-0"
             >
               Audit Log
             </button>

@@ -10,6 +10,7 @@ import type {
   GeneralLedgerReportPayload,
 } from '../../types/erp';
 import { Modal } from '../Modal';
+import { FeatureGuide } from '../FeatureGuide';
 import { StatusText } from '../StatusText';
 import { downloadCsvBlob } from './financeHelpers';
 
@@ -22,6 +23,21 @@ interface FinanceGeneralLedgerReportProps {
 type AccountTypeFilter = 'all' | AccountingAccount['account_class'];
 type EntryStatusFilter = 'all' | GeneralLedgerEntryStatus;
 type ReportViewMode = 'lines' | 'entries' | 'accounts';
+
+const GL_MODE_GUIDES: Record<ReportViewMode, { title: string; description: string }> = {
+  lines: {
+    title: 'Detailed Posting Lines',
+    description: 'Inspect individual debit and credit lines across all journals, filterable by date range, account class, and reference.',
+  },
+  entries: {
+    title: 'Double-Entry Journal Register',
+    description: 'Review balanced journal headers with source references, inspect full line splits, or reverse posted entries.',
+  },
+  accounts: {
+    title: 'Account Rollup Summary',
+    description: 'View period debit and credit totals alongside current closing balances grouped by GL account code.',
+  },
+};
 
 export function FinanceGeneralLedgerReport({
   canWrite,
@@ -411,6 +427,11 @@ export function FinanceGeneralLedgerReport({
             </button>
           </div>
         </div>
+
+        <FeatureGuide
+          title={GL_MODE_GUIDES[viewMode].title}
+          description={GL_MODE_GUIDES[viewMode].description}
+        />
 
         {/* Date, Account Type, Account, Entry Status & Search Filters */}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2.5 pt-2 border-t border-zinc-100 dark:border-zinc-800">

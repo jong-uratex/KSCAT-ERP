@@ -22,6 +22,7 @@ import type {
   TimesheetItem,
 } from '../types/erp';
 import { ConfirmDeleteModal } from './Modal';
+import { FeatureGuide, ModuleHeader } from './FeatureGuide';
 import { HrComplianceSection } from './hr/HrComplianceSection';
 import { HrKpiSection } from './hr/HrKpiSection';
 import { HrPayrollBenefitsSection } from './hr/HrPayrollBenefitsSection';
@@ -36,6 +37,33 @@ interface HrViewProps {
 }
 
 type HrTab = 'staff' | 'time_leave' | 'payroll' | 'recruitment' | 'kpi' | 'compliance';
+
+const HR_TAB_GUIDES: Record<HrTab, { title: string; description: string }> = {
+  staff: {
+    title: 'Staff Directory & Self-Service',
+    description: 'Browse employee profiles, update staff contracts and roles, and view personal payslips.',
+  },
+  time_leave: {
+    title: 'Time, Attendance & Leave Management',
+    description: 'Track daily attendance logs, manage shift schedules, approve leave requests, and log billable project timesheets.',
+  },
+  payroll: {
+    title: 'Payroll Runs, Benefits & Expenses',
+    description: 'Process monthly payroll batches, issue payslips, manage employee benefit enrollments, and review expense claims.',
+  },
+  recruitment: {
+    title: 'Recruitment Pipeline & Onboarding',
+    description: 'Publish open job postings, evaluate candidates across hiring stages, and track new-hire onboarding checklists.',
+  },
+  kpi: {
+    title: 'KPI Evaluations & Appraisals',
+    description: 'Conduct employee performance reviews, score weighted objectives, and track average department ratings.',
+  },
+  compliance: {
+    title: 'HR Compliance & Workforce Analytics',
+    description: 'Monitor statutory training/document compliance, headcount turnover, and department payroll metrics.',
+  },
+};
 
 const EMPTY_ANALYTICS: HrAnalyticsSummary = {
   totalHeadcount: 0,
@@ -167,6 +195,11 @@ export function HrView({ permissions, currentUserEmail, onNotify }: HrViewProps)
 
   return (
     <div className="space-y-5">
+      <ModuleHeader
+        title="Human Resources & Payroll"
+        description="Administer employee records, attendance, leave approvals, payroll runs, recruitment pipelines, KPI reviews, and compliance."
+      />
+
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div className="inline-flex flex-wrap items-center gap-1 p-1 rounded-lg bg-zinc-200/70 dark:bg-zinc-800 self-start">
           {tabs.map(({ key, label, Icon }) => (
@@ -186,6 +219,11 @@ export function HrView({ permissions, currentUserEmail, onNotify }: HrViewProps)
           ))}
         </div>
       </div>
+
+      <FeatureGuide
+        title={HR_TAB_GUIDES[tab].title}
+        description={HR_TAB_GUIDES[tab].description}
+      />
 
       {loading ? (
         <div className="p-8 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 text-center text-sm text-zinc-500">

@@ -1,15 +1,17 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
-  ArrowDown,
-  ArrowUp,
+  ArrowLeft,
   Check,
   Code2,
   Copy,
+  CopyPlus,
   ExternalLink,
   Eye,
   FileDown,
   Globe,
+  GripVertical,
   Pause,
+  Pencil,
   Play,
   Plus,
   RotateCcw,
@@ -29,8 +31,43 @@ import type {
   CrmWebSubmission,
 } from '../../types/erp';
 import { ConfirmDeleteModal, Modal } from '../Modal';
+import { FeatureGuide } from '../FeatureGuide';
 import { StatusText } from '../StatusText';
 import { CrmFormRenderer, parseCrmFormFields, sanitizeAccentHex } from './CrmFormRenderer';
+
+const LIST_SECTION_GUIDES: Record<'forms' | 'submissions', { title: string; description: string }> = {
+  forms: {
+    title: 'Web Forms Directory',
+    description: 'Create and manage embeddable contact or quote forms, toggle active status, or click any form to customize fields and publish.',
+  },
+  submissions: {
+    title: 'Captured Website Leads',
+    description: 'Review form submissions from external websites and applications, update lead stages, or convert qualified inquiries into CRM records.',
+  },
+};
+
+const EDITOR_TAB_GUIDES: Record<'elements' | 'appearance' | 'settings' | 'publish' | 'submissions', { title: string; description: string }> = {
+  elements: {
+    title: 'Form Elements & CRM Field Mapping',
+    description: 'Add, reorder, or configure form fields and map each input to CRM company, contact, or notes attributes.',
+  },
+  appearance: {
+    title: 'Theme & Branding Customization',
+    description: 'Adjust the form headline, intro text, accent color, card border radius, and submit button copy.',
+  },
+  settings: {
+    title: 'Confirmation & Security Settings',
+    description: 'Set post-submit confirmation messages, redirect URLs, notification emails, and allowed embed origin domains.',
+  },
+  publish: {
+    title: 'Embed Code & API Integration',
+    description: 'Copy the HTML script snippet, responsive iframe embed, direct hosted link, or JSON submission endpoint for your site.',
+  },
+  submissions: {
+    title: 'Form-Scoped Submissions',
+    description: 'Inspect leads submitted through this specific form and convert new contacts directly into your CRM directory.',
+  },
+};
 
 interface CrmFormBuilderTabProps {
   canWrite: boolean;
@@ -41,13 +78,25 @@ interface CrmFormBuilderTabProps {
   onFormCountChange?: (count: number) => void;
 }
 
-const ACCENT_SWATCHES = ['#C2410C', '#0F766E', '#1D4ED8', '#7C3AED', '#BE123C', '#18181B'];
+const ACCENT_SWATCHES = ['#18181B', '#C2410C', '#0F766E', '#1D4ED8', '#7C3AED', '#BE123C'];
+
+const FIELD_TYPE_LABELS: Record<CrmFieldType, string> = {
+  text: 'Short text',
+  email: 'Email',
+  tel: 'Phone',
+  textarea: 'Textarea',
+  select: 'Dropdown',
+  checkbox: 'Checkbox',
+  number: 'Number',
+  date: 'Date',
+  url: 'Website URL',
+};
 
 const FIELD_TYPES: Array<{ value: CrmFieldType; label: string }> = [
-  { value: 'text', label: 'Short Text' },
+  { value: 'text', label: 'Short text' },
   { value: 'email', label: 'Email' },
   { value: 'tel', label: 'Phone' },
-  { value: 'textarea', label: 'Long Text' },
+  { value: 'textarea', label: 'Textarea' },
   { value: 'select', label: 'Dropdown' },
   { value: 'checkbox', label: 'Checkbox' },
   { value: 'number', label: 'Number' },
@@ -70,30 +119,56 @@ const CRM_MAPPINGS: Array<{ value: CrmFieldMapping; label: string }> = [
   { value: 'notes', label: 'Append to CRM Notes' },
 ];
 
-const TEMPLATE_PRESETS: Record<'quote' | 'product' | 'partner', CrmWebFormField[]> = {
-  quote: [
-    { id: 'f_company', key: 'company_name', label: 'Company / Organization', type: 'text', required: true, placeholder: 'Acme Industries', crmMapping: 'company_name' },
-    { id: 'f_name', key: 'full_name', label: 'Your Full Name', type: 'text', required: true, placeholder: 'Jane Doe', crmMapping: 'full_name' },
-    { id: 'f_email', key: 'email', label: 'Work Email', type: 'email', required: true, placeholder: 'jane@acme.com', crmMapping: 'email' },
-    { id: 'f_phone', key: 'phone', label: 'Phone Number', type: 'tel', required: false, placeholder: '+1 555 014 8800', crmMapping: 'phone' },
-    { id: 'f_interest', key: 'interest_area', label: 'Area of Interest', type: 'select', required: true, placeholder: 'Select a solution...', options: ['Custom Fabrication', 'Turnkey Automation', 'Equipment Supply', 'Maintenance & Support'], crmMapping: 'notes' },
-    { id: 'f_message', key: 'message', label: 'Project Scope & Requirements', type: 'textarea', required: false, placeholder: 'Share timeline, deliverables, or target specifications...', crmMapping: 'notes' },
+interface ElementCatalogItem {
+  group: 'contact' | 'input';
+  key: string;
+  label: string;
+  type: CrmFieldType;
+  placeholder: string;
+  required?: boolean;
+  options?: string[];
+  width?: 'full' | 'half';
+  crmMapping: CrmFieldMapping;
+}
+
+const ELEMENT_CATALOG: ElementCatalogItem[] = [
+  { group: 'contact', key: 'email', label: 'Email address', type: 'email', placeholder: 'name@company.com', required: true, crmMapping: 'email' },
+  { group: 'contact', key: 'full_name', label: 'Full name', type: 'text', placeholder: 'Jane Doe', required: true, crmMapping: 'full_name' },
+  { group: 'contact', key: 'first_name', label: 'First name', type: 'text', placeholder: 'Jane', width: 'half', crmMapping: 'contact_first_name' },
+  { group: 'contact', key: 'last_name', label: 'Last name', type: 'text', placeholder: 'Doe', width: 'half', crmMapping: 'contact_last_name' },
+  { group: 'contact', key: 'phone', label: 'Phone number', type: 'tel', placeholder: '+1 555 014 8800', crmMapping: 'phone' },
+  { group: 'contact', key: 'company_name', label: 'Company name', type: 'text', placeholder: 'Acme Industries', crmMapping: 'company_name' },
+  { group: 'contact', key: 'job_title', label: 'Job title', type: 'text', placeholder: 'Operations Manager', crmMapping: 'job_title' },
+  { group: 'contact', key: 'website', label: 'Website URL', type: 'url', placeholder: 'https://company.com', crmMapping: 'website' },
+  { group: 'contact', key: 'city', label: 'City', type: 'text', placeholder: 'Singapore', width: 'half', crmMapping: 'city' },
+  { group: 'contact', key: 'country', label: 'Country', type: 'text', placeholder: 'Singapore', width: 'half', crmMapping: 'country' },
+  { group: 'input', key: 'short_text', label: 'Text field', type: 'text', placeholder: 'Enter response...', crmMapping: 'none' },
+  { group: 'input', key: 'message', label: 'Message / Notes', type: 'textarea', placeholder: 'How can our team help you?', crmMapping: 'notes' },
+  { group: 'input', key: 'topic', label: 'Dropdown select', type: 'select', placeholder: 'Select an option...', options: ['Sales & Quotes', 'Product Support', 'Partnership'], crmMapping: 'notes' },
+  { group: 'input', key: 'quantity', label: 'Number', type: 'number', placeholder: '0', crmMapping: 'none' },
+  { group: 'input', key: 'preferred_date', label: 'Date picker', type: 'date', placeholder: '', crmMapping: 'none' },
+  { group: 'input', key: 'consent', label: 'I agree to receive follow-up communications.', type: 'checkbox', placeholder: '', required: true, crmMapping: 'none' },
+];
+
+const STARTER_TEMPLATES: Record<'contact' | 'quote' | 'partner', CrmWebFormField[]> = {
+  contact: [
+    { id: 'f_email', key: 'email', label: 'Email', type: 'email', required: true, placeholder: '', crmMapping: 'email', width: 'full' },
   ],
-  product: [
-    { id: 'f_name', key: 'full_name', label: 'Full Name', type: 'text', required: true, placeholder: 'Alex Rivera', crmMapping: 'full_name' },
-    { id: 'f_email', key: 'email', label: 'Business Email', type: 'email', required: true, placeholder: 'alex@company.com', crmMapping: 'email' },
-    { id: 'f_company', key: 'company_name', label: 'Company Name', type: 'text', required: false, placeholder: 'Company Ltd.', crmMapping: 'company_name' },
-    { id: 'f_qty', key: 'estimated_units', label: 'Estimated Order Quantity', type: 'number', required: false, placeholder: '10', crmMapping: 'notes' },
-    { id: 'f_notes', key: 'notes', label: 'Product Specifications / Questions', type: 'textarea', required: true, placeholder: 'Tell us which model or catalog item you need pricing for...', crmMapping: 'notes' },
+  quote: [
+    { id: 'f_company', key: 'company_name', label: 'Company / Organization', type: 'text', required: true, placeholder: 'Acme Industries', crmMapping: 'company_name', width: 'full' },
+    { id: 'f_name', key: 'full_name', label: 'Full name', type: 'text', required: true, placeholder: 'Jane Doe', crmMapping: 'full_name', width: 'half' },
+    { id: 'f_email', key: 'email', label: 'Work email', type: 'email', required: true, placeholder: 'jane@acme.com', crmMapping: 'email', width: 'half' },
+    { id: 'f_phone', key: 'phone', label: 'Phone number', type: 'tel', required: false, placeholder: '+1 555 014 8800', crmMapping: 'phone', width: 'full' },
+    { id: 'f_interest', key: 'interest_area', label: 'Area of interest', type: 'select', required: true, placeholder: 'Select a solution...', options: ['Custom Fabrication', 'Turnkey Automation', 'Equipment Supply', 'Maintenance & Support'], crmMapping: 'notes', width: 'full' },
+    { id: 'f_message', key: 'message', label: 'Project scope & notes', type: 'textarea', required: false, placeholder: 'Tell us about your requirements...', crmMapping: 'notes', width: 'full' },
   ],
   partner: [
-    { id: 'f_company', key: 'company_name', label: 'Partner Organization', type: 'text', required: true, placeholder: 'Regional Distributors Co.', crmMapping: 'company_name' },
-    { id: 'f_name', key: 'full_name', label: 'Primary Contact Name', type: 'text', required: true, placeholder: 'Morgan Lee', crmMapping: 'full_name' },
-    { id: 'f_title', key: 'job_title', label: 'Role / Title', type: 'text', required: true, placeholder: 'Head of Alliances', crmMapping: 'job_title' },
-    { id: 'f_email', key: 'email', label: 'Work Email', type: 'email', required: true, placeholder: 'alliances@partner.com', crmMapping: 'email' },
-    { id: 'f_website', key: 'website', label: 'Company Website', type: 'url', required: false, placeholder: 'https://partner.com', crmMapping: 'website' },
-    { id: 'f_country', key: 'country', label: 'Territory / Country', type: 'text', required: true, placeholder: 'Singapore', crmMapping: 'country' },
-    { id: 'f_notes', key: 'notes', label: 'Distribution Capabilities', type: 'textarea', required: false, placeholder: 'Briefly describe your market coverage and customer base...', crmMapping: 'notes' },
+    { id: 'f_company', key: 'company_name', label: 'Partner organization', type: 'text', required: true, placeholder: 'Regional Distributors Co.', crmMapping: 'company_name', width: 'full' },
+    { id: 'f_name', key: 'full_name', label: 'Contact name', type: 'text', required: true, placeholder: 'Morgan Lee', crmMapping: 'full_name', width: 'half' },
+    { id: 'f_email', key: 'email', label: 'Work email', type: 'email', required: true, placeholder: 'alliances@partner.com', crmMapping: 'email', width: 'half' },
+    { id: 'f_website', key: 'website', label: 'Website', type: 'url', required: false, placeholder: 'https://partner.com', crmMapping: 'website', width: 'half' },
+    { id: 'f_country', key: 'country', label: 'Territory / Country', type: 'text', required: true, placeholder: 'Singapore', crmMapping: 'country', width: 'half' },
+    { id: 'f_notes', key: 'notes', label: 'Capabilities', type: 'textarea', required: false, placeholder: 'Describe your distribution coverage...', crmMapping: 'notes', width: 'full' },
   ],
 };
 
@@ -134,20 +209,31 @@ export function CrmFormBuilderTab({
   const [forms, setForms] = useState<CrmWebForm[]>([]);
   const [submissions, setSubmissions] = useState<CrmWebSubmission[]>([]);
   const [loading, setLoading] = useState(true);
-  const [selectedFormId, setSelectedFormId] = useState<number | null>(null);
-  const [subView, setSubView] = useState<'builder' | 'embed' | 'leads'>('builder');
 
-  // Editor draft state for selected form
+  // Two-level navigation: 'list' (Forms & Submissions index) vs 'editor' (Hulk-style form editor)
+  const [viewMode, setViewMode] = useState<'list' | 'editor'>('list');
+  const [listSection, setListSection] = useState<'forms' | 'submissions'>('forms');
+  const [formSearch, setFormSearch] = useState('');
+
+  // Editor state
+  const [selectedFormId, setSelectedFormId] = useState<number | null>(null);
+  const [editorTab, setEditorTab] = useState<'elements' | 'appearance' | 'settings' | 'publish' | 'submissions'>('elements');
+  const [elementPanel, setElementPanel] = useState<'list' | 'edit' | 'catalog'>('list');
+  const [editingFieldId, setEditingFieldId] = useState<string | null>(null);
+  const [dragIndex, setDragIndex] = useState<number | null>(null);
+  const [interactivePreview, setInteractivePreview] = useState(false);
+
+  // Form draft fields
   const [draftName, setDraftName] = useState('');
   const [draftSlug, setDraftSlug] = useState('');
   const [draftHeadline, setDraftHeadline] = useState('');
   const [draftDescription, setDraftDescription] = useState('');
-  const [draftSubmitLabel, setDraftSubmitLabel] = useState('Send Inquiry');
+  const [draftSubmitLabel, setDraftSubmitLabel] = useState('Submit');
   const [draftSuccessMessage, setDraftSuccessMessage] = useState('');
   const [draftRedirectUrl, setDraftRedirectUrl] = useState('');
   const [draftPartyType, setDraftPartyType] = useState<'prospect' | 'customer' | 'supplier' | 'customer_supplier'>('prospect');
   const [draftAutoCreate, setDraftAutoCreate] = useState(true);
-  const [draftAccentColor, setDraftAccentColor] = useState('#C2410C');
+  const [draftAccentColor, setDraftAccentColor] = useState('#18181B');
   const [draftThemeMode, setDraftThemeMode] = useState<'light' | 'dark' | 'auto'>('light');
   const [draftBorderRadius, setDraftBorderRadius] = useState<'sharp' | 'rounded' | 'soft'>('rounded');
   const [draftAllowedOrigins, setDraftAllowedOrigins] = useState('*');
@@ -159,7 +245,7 @@ export function CrmFormBuilderTab({
   const [previewValues, setPreviewValues] = useState<Record<string, string | boolean>>({});
   const [previewDone, setPreviewDone] = useState(false);
 
-  // Embed tab options
+  // Publish / Embed state
   const [iframeHeight, setIframeHeight] = useState<'520' | '620' | '760'>('620');
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
@@ -167,12 +253,12 @@ export function CrmFormBuilderTab({
   const [createOpen, setCreateOpen] = useState(false);
   const [newName, setNewName] = useState('');
   const [newHeadline, setNewHeadline] = useState('');
-  const [newPreset, setNewPreset] = useState<'quote' | 'product' | 'partner'>('quote');
+  const [newPreset, setNewPreset] = useState<'contact' | 'quote' | 'partner'>('quote');
   const [newPartyType, setNewPartyType] = useState<'prospect' | 'customer' | 'supplier' | 'customer_supplier'>('prospect');
   const [newAutoCreate, setNewAutoCreate] = useState(true);
   const [creating, setCreating] = useState(false);
 
-  // Leads filters & detail modal
+  // Submissions filters & inspect modal
   const [leadFormFilter, setLeadFormFilter] = useState<string>('all');
   const [leadStatusFilter, setLeadStatusFilter] = useState<'all' | 'new' | 'reviewed' | 'converted' | 'archived'>('all');
   const [leadSearch, setLeadSearch] = useState('');
@@ -222,7 +308,7 @@ export function CrmFormBuilderTab({
     setDraftSlug(selectedForm.slug);
     setDraftHeadline(selectedForm.headline);
     setDraftDescription(selectedForm.description || '');
-    setDraftSubmitLabel(selectedForm.submit_label || 'Send Inquiry');
+    setDraftSubmitLabel(selectedForm.submit_label || 'Submit');
     setDraftSuccessMessage(selectedForm.success_message || '');
     setDraftRedirectUrl(selectedForm.redirect_url || '');
     setDraftPartyType(selectedForm.default_party_type || 'prospect');
@@ -237,10 +323,19 @@ export function CrmFormBuilderTab({
     setPreviewDone(false);
   }, [selectedForm?.id, selectedForm?.updated_at]);
 
-  function updateField(idx: number, patch: Partial<CrmWebFormField>) {
+  function openFormEditor(formId: number, initialTab: typeof editorTab = 'elements') {
+    setSelectedFormId(formId);
+    setEditorTab(initialTab);
+    setElementPanel('list');
+    setEditingFieldId(null);
+    setInteractivePreview(false);
+    setViewMode('editor');
+  }
+
+  function updateFieldById(id: string, patch: Partial<CrmWebFormField>) {
     setDraftFields((prev) =>
-      prev.map((f, i) => {
-        if (i !== idx) return f;
+      prev.map((f) => {
+        if (f.id !== id) return f;
         const next = { ...f, ...patch };
         if (patch.type === 'select' && (!next.options || next.options.length === 0)) {
           next.options = ['Option 1', 'Option 2'];
@@ -251,45 +346,84 @@ export function CrmFormBuilderTab({
     setDirty(true);
   }
 
-  function addField(preset?: Partial<CrmWebFormField>) {
+  function addCatalogElement(item: ElementCatalogItem) {
+    const existingKeys = new Set(draftFields.map((f) => f.key));
+    let candidateKey = item.key;
+    let suffix = 2;
+    while (existingKeys.has(candidateKey)) {
+      candidateKey = `${item.key}_${suffix}`;
+      suffix += 1;
+    }
     const uid = `f_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`;
-    const nextIdx = draftFields.length + 1;
     const nextField: CrmWebFormField = {
       id: uid,
-      key: preset?.key || `custom_field_${nextIdx}`,
-      label: preset?.label || `Custom Field ${nextIdx}`,
-      type: preset?.type || 'text',
-      required: preset?.required ?? false,
-      placeholder: preset?.placeholder || '',
-      options: preset?.options,
-      crmMapping: preset?.crmMapping || 'none',
+      key: candidateKey,
+      label: item.label,
+      type: item.type,
+      required: Boolean(item.required),
+      placeholder: item.placeholder,
+      options: item.options ? [...item.options] : undefined,
+      width: item.width || 'full',
+      crmMapping: item.crmMapping,
     };
     setDraftFields((prev) => [...prev, nextField]);
+    setEditingFieldId(uid);
+    setElementPanel('edit');
     setDirty(true);
   }
 
-  function moveField(idx: number, dir: -1 | 1) {
-    const target = idx + dir;
-    if (target < 0 || target >= draftFields.length) return;
+  function duplicateElement(idx: number) {
+    const source = draftFields[idx];
+    if (!source) return;
+    const existingKeys = new Set(draftFields.map((f) => f.key));
+    let candidateKey = `${source.key}_copy`;
+    let suffix = 2;
+    while (existingKeys.has(candidateKey)) {
+      candidateKey = `${source.key}_copy_${suffix}`;
+      suffix += 1;
+    }
+    const uid = `f_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`;
+    const clone: CrmWebFormField = {
+      ...source,
+      id: uid,
+      key: candidateKey,
+      label: `${source.label} (Copy)`,
+      options: source.options ? [...source.options] : undefined,
+    };
+    setDraftFields((prev) => {
+      const next = [...prev];
+      next.splice(idx + 1, 0, clone);
+      return next;
+    });
+    setDirty(true);
+  }
+
+  function removeElement(id: string) {
+    setDraftFields((prev) => prev.filter((f) => f.id !== id));
+    if (editingFieldId === id) {
+      setEditingFieldId(null);
+      setElementPanel('list');
+    }
+    setDirty(true);
+  }
+
+  function reorderElements(fromIdx: number, toIdx: number) {
+    if (fromIdx === toIdx || fromIdx < 0 || toIdx < 0 || fromIdx >= draftFields.length || toIdx >= draftFields.length) {
+      return;
+    }
     setDraftFields((prev) => {
       const copy = [...prev];
-      const [item] = copy.splice(idx, 1);
-      copy.splice(target, 0, item);
+      const [moved] = copy.splice(fromIdx, 1);
+      copy.splice(toIdx, 0, moved);
       return copy;
     });
     setDirty(true);
   }
 
-  function removeField(idx: number) {
-    setDraftFields((prev) => prev.filter((_, i) => i !== idx));
-    setDirty(true);
-  }
-
-  async function handleSaveForm(e?: FormEvent) {
-    if (e) e.preventDefault();
+  async function handleSaveForm() {
     if (!selectedForm) return;
     if (draftFields.length === 0) {
-      onNotify('Add at least one field before saving.', 'error');
+      onNotify('Add at least one element before saving.', 'error');
       return;
     }
     setSaving(true);
@@ -315,7 +449,7 @@ export function CrmFormBuilderTab({
       });
       setForms((prev) => prev.map((f) => (f.id === updated.id ? updated : f)));
       setDirty(false);
-      onNotify(`Saved web form "${updated.name}".`);
+      onNotify(`Saved form "${updated.name}".`);
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Unable to save form.', 'error');
     } finally {
@@ -333,18 +467,19 @@ export function CrmFormBuilderTab({
         body: {
           name: newName.trim(),
           headline: newHeadline.trim() || newName.trim(),
+          submitLabel: 'Submit',
+          accentColor: '#18181B',
           defaultPartyType: newPartyType,
           autoCreateCrm: newAutoCreate,
-          fields: TEMPLATE_PRESETS[newPreset],
+          fields: STARTER_TEMPLATES[newPreset],
         },
       });
       setCreateOpen(false);
       setNewName('');
       setNewHeadline('');
       await loadForms(false);
-      setSelectedFormId(created.id);
-      setSubView('builder');
-      onNotify(`Created web form "${created.name}".`);
+      openFormEditor(created.id, 'elements');
+      onNotify(`Created form "${created.name}".`);
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Unable to create form.', 'error');
     } finally {
@@ -352,45 +487,43 @@ export function CrmFormBuilderTab({
     }
   }
 
-  async function handleDuplicateForm() {
-    if (!selectedForm) return;
+  async function handleDuplicateForm(formToCopy: CrmWebForm) {
     try {
       const copy = await apiRequest<CrmWebForm>('/api/crm-forms', {
         method: 'POST',
         body: {
-          name: `${selectedForm.name} (Copy)`,
-          headline: selectedForm.headline,
-          description: selectedForm.description,
-          submitLabel: selectedForm.submit_label,
-          successMessage: selectedForm.success_message,
-          redirectUrl: selectedForm.redirect_url,
-          defaultPartyType: selectedForm.default_party_type,
-          autoCreateCrm: selectedForm.auto_create_crm === 1,
-          accentColor: selectedForm.accent_color,
-          themeMode: selectedForm.theme_mode,
-          borderRadius: selectedForm.border_radius,
-          allowedOrigins: selectedForm.allowed_origins,
-          fields: parseCrmFormFields(selectedForm.fields_json),
+          name: `${formToCopy.name} (Copy)`,
+          headline: formToCopy.headline,
+          description: formToCopy.description,
+          submitLabel: formToCopy.submit_label,
+          successMessage: formToCopy.success_message,
+          redirectUrl: formToCopy.redirect_url,
+          defaultPartyType: formToCopy.default_party_type,
+          autoCreateCrm: formToCopy.auto_create_crm === 1,
+          accentColor: formToCopy.accent_color,
+          themeMode: formToCopy.theme_mode,
+          borderRadius: formToCopy.border_radius,
+          allowedOrigins: formToCopy.allowed_origins,
+          fields: parseCrmFormFields(formToCopy.fields_json),
         },
       });
       await loadForms(false);
       setSelectedFormId(copy.id);
-      onNotify(`Duplicated "${selectedForm.name}".`);
+      onNotify(`Duplicated "${formToCopy.name}".`);
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Unable to duplicate form.', 'error');
     }
   }
 
-  async function handleToggleStatus() {
-    if (!selectedForm) return;
-    const nextStatus = selectedForm.status === 'active' ? 'paused' : 'active';
+  async function handleToggleStatus(formTarget: CrmWebForm) {
+    const nextStatus = formTarget.status === 'active' ? 'paused' : 'active';
     try {
-      const updated = await apiRequest<CrmWebForm>(`/api/crm-forms/${selectedForm.id}`, {
+      const updated = await apiRequest<CrmWebForm>(`/api/crm-forms/${formTarget.id}`, {
         method: 'PUT',
         body: { status: nextStatus },
       });
       setForms((prev) => prev.map((f) => (f.id === updated.id ? updated : f)));
-      onNotify(nextStatus === 'active' ? 'Web form activated.' : 'Web form paused.');
+      onNotify(nextStatus === 'active' ? 'Form activated.' : 'Form paused.');
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Status update failed.', 'error');
     }
@@ -442,6 +575,7 @@ export function CrmFormBuilderTab({
       await apiRequest(deleteTarget.endpoint, { method: 'DELETE' });
       onNotify(`${deleteTarget.label} deleted.`);
       if (deleteTarget.kind === 'submission' && inspectLead) setInspectLead(null);
+      if (deleteTarget.kind === 'form') setViewMode('list');
       setDeleteTarget(null);
       await loadForms(deleteTarget.kind === 'submission');
     } catch (err) {
@@ -460,16 +594,54 @@ export function CrmFormBuilderTab({
     }
   }
 
+  const editingField = useMemo(
+    () => draftFields.find((f) => f.id === editingFieldId) ?? null,
+    [draftFields, editingFieldId]
+  );
+
+  const filteredForms = useMemo(() => {
+    const q = formSearch.trim().toLowerCase();
+    if (!q) return forms;
+    return forms.filter(
+      (f) =>
+        f.name.toLowerCase().includes(q) ||
+        f.ref.toLowerCase().includes(q) ||
+        f.slug.toLowerCase().includes(q)
+    );
+  }, [forms, formSearch]);
+
+  const filteredSubmissions = useMemo(() => {
+    const q = leadSearch.trim().toLowerCase();
+    const activeFormFilter = viewMode === 'editor' && selectedForm ? String(selectedForm.id) : leadFormFilter;
+    return submissions.filter((s) => {
+      if (activeFormFilter !== 'all' && String(s.form_id) !== activeFormFilter) return false;
+      if (leadStatusFilter !== 'all' && s.lead_status !== leadStatusFilter) return false;
+      if (!q) return true;
+      return (
+        s.ref.toLowerCase().includes(q) ||
+        s.company_name.toLowerCase().includes(q) ||
+        s.contact_name.toLowerCase().includes(q) ||
+        s.email.toLowerCase().includes(q) ||
+        s.source_origin.toLowerCase().includes(q) ||
+        (s.form_name || '').toLowerCase().includes(q)
+      );
+    });
+  }, [submissions, viewMode, selectedForm, leadFormFilter, leadStatusFilter, leadSearch]);
+
+  const formScopedSubmissionCount = useMemo(
+    () => (selectedForm ? submissions.filter((s) => s.form_id === selectedForm.id).length : 0),
+    [submissions, selectedForm]
+  );
+
   const origin = typeof window !== 'undefined' ? window.location.origin : '';
   const activeSlug = draftSlug || selectedForm?.slug || 'website-quote-request';
-  const scriptSnippet = `<!-- Place where the CRM form should appear -->
-<div id="kscat-form-${activeSlug}"></div>
+  const scriptSnippet = `<div id="kscat-form-${activeSlug}"></div>
 <script src="${origin}/api/public/crm-forms/${activeSlug}/embed.js" async></script>`;
 
   const iframeSnippet = `<iframe
   id="kscat-iframe-${activeSlug}"
   src="${origin}/?crm-form=${activeSlug}&embed=1"
-  title="${draftHeadline || selectedForm?.headline || 'Inquiry Form'}"
+  title="${draftHeadline || selectedForm?.headline || 'Form'}"
   style="width:100%;max-width:680px;height:${iframeHeight}px;border:0;background:transparent;"
   loading="lazy"
 ></iframe>
@@ -507,26 +679,6 @@ export function CrmFormBuilderTab({
   .then((res) => res.json())
   .then((data) => console.log('Lead ref:', data.ref));`;
 
-  const filteredSubmissions = useMemo(() => {
-    const q = leadSearch.trim().toLowerCase();
-    return submissions.filter((s) => {
-      if (leadFormFilter !== 'all' && String(s.form_id) !== leadFormFilter) return false;
-      if (leadStatusFilter !== 'all' && s.lead_status !== leadStatusFilter) return false;
-      if (!q) return true;
-      return (
-        s.ref.toLowerCase().includes(q) ||
-        s.company_name.toLowerCase().includes(q) ||
-        s.contact_name.toLowerCase().includes(q) ||
-        s.email.toLowerCase().includes(q) ||
-        s.source_origin.toLowerCase().includes(q) ||
-        (s.form_name || '').toLowerCase().includes(q)
-      );
-    });
-  }, [submissions, leadFormFilter, leadStatusFilter, leadSearch]);
-
-  const newLeadCount = useMemo(() => submissions.filter((s) => s.lead_status === 'new').length, [submissions]);
-  const convertedCount = useMemo(() => submissions.filter((s) => s.lead_status === 'converted').length, [submissions]);
-
   function handleExportLeadsPdf() {
     const today = new Date().toISOString().slice(0, 10);
     exportTableToPdf({
@@ -536,13 +688,21 @@ export function CrmFormBuilderTab({
       filename: `kscat-web-leads-${today}.pdf`,
       orientation: 'landscape',
       metadata: [
-        { label: 'Form Filter', value: leadFormFilter === 'all' ? 'All Web Forms' : (forms.find((f) => String(f.id) === leadFormFilter)?.name ?? 'Filtered') },
+        {
+          label: 'Scope',
+          value:
+            viewMode === 'editor' && selectedForm
+              ? selectedForm.name
+              : leadFormFilter === 'all'
+                ? 'All Forms'
+                : (forms.find((f) => String(f.id) === leadFormFilter)?.name ?? 'Filtered'),
+        },
         { label: 'Status Filter', value: leadStatusFilter.toUpperCase() },
         { label: 'Leads Exported', value: String(filteredSubmissions.length) },
       ],
       columns: [
         { header: 'Lead Ref', key: 'ref', width: 24 },
-        { header: 'Web Form', format: (s: CrmWebSubmission) => s.form_name || '-' },
+        { header: 'Form', format: (s: CrmWebSubmission) => s.form_name || '-' },
         { header: 'Organization', key: 'company_name' },
         { header: 'Contact', key: 'contact_name' },
         { header: 'Email', key: 'email' },
@@ -555,1108 +715,1379 @@ export function CrmFormBuilderTab({
     onNotify('Web leads PDF exported.');
   }
 
-  if (loading) {
-    return <div className="p-8 text-center text-sm text-zinc-500">Loading embeddable CRM web forms...</div>;
-  }
-
-  return (
-    <div className="divide-y divide-zinc-200 dark:divide-zinc-800">
-      {/* Top Form Selector & Sub-view Strip */}
-      <div className="p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-        <div className="flex flex-wrap items-center gap-3 min-w-0">
-          {forms.length > 0 && (
-            <div className="flex items-center gap-2">
-              <label htmlFor="crm-form-selector" className="text-xs font-medium text-zinc-500 whitespace-nowrap">
-                Active Form
-              </label>
-              <select
-                id="crm-form-selector"
-                value={selectedFormId ?? ''}
-                onChange={(e) => setSelectedFormId(Number(e.target.value))}
-                className="px-3 py-1.5 text-xs font-medium rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950 text-zinc-900 dark:text-zinc-100 max-w-[260px]"
-              >
-                {forms.map((f) => (
-                  <option key={f.id} value={f.id}>
-                    {f.ref} — {f.name} ({f.status})
-                  </option>
-                ))}
-              </select>
-            </div>
-          )}
-
-          {selectedForm && <StatusText status={selectedForm.status} />}
-
-          <div className="flex items-center gap-2 text-xs text-zinc-500 dark:text-zinc-400 tabular-nums">
-            <span>{forms.length} Forms</span>
-            <span aria-hidden="true">·</span>
-            <span>{submissions.length} Submissions</span>
-            <span aria-hidden="true">·</span>
-            <span>{convertedCount} Synced to CRM</span>
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="inline-flex items-center p-1 rounded-lg bg-zinc-100 dark:bg-zinc-800">
-            <button
-              type="button"
-              onClick={() => setSubView('builder')}
-              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
-                subView === 'builder'
-                  ? 'bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100 shadow-xs'
-                  : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
-              }`}
-            >
-              Builder &amp; Preview
-            </button>
-            <button
-              type="button"
-              onClick={() => setSubView('embed')}
-              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
-                subView === 'embed'
-                  ? 'bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100 shadow-xs'
-                  : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
-              }`}
-            >
-              <Code2 className="w-3.5 h-3.5" />
-              <span>Embed &amp; API</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setSubView('leads')}
-              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 tabular-nums ${
-                subView === 'leads'
-                  ? 'bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100 shadow-xs'
-                  : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
-              }`}
-            >
-              Captured Leads ({submissions.length}{newLeadCount > 0 ? ` · ${newLeadCount} new` : ''})
-            </button>
-          </div>
-
-          {canWrite && (
-            <button
-              type="button"
-              onClick={() => setCreateOpen(true)}
-              className="px-3.5 py-2 rounded-lg bg-orange-700 hover:bg-orange-800 text-white text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              <span>New Web Form</span>
-            </button>
-          )}
-        </div>
-      </div>
-
-      {/* Empty state if no forms exist */}
-      {forms.length === 0 ? (
-        <div className="p-12 text-center space-y-3">
-          <Globe className="w-8 h-8 text-zinc-400 mx-auto" />
-          <div>
-            <p className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">No Embeddable CRM Forms Yet</p>
-            <p className="mt-1 text-xs text-zinc-500 max-w-md mx-auto">
-              Create a customizable lead capture form to embed on your company website, landing pages, or external web applications.
-            </p>
-          </div>
-          {canWrite && (
-            <button
-              type="button"
-              onClick={() => setCreateOpen(true)}
-              className="px-4 py-2 rounded-lg bg-orange-700 hover:bg-orange-800 text-white text-xs font-medium inline-flex items-center gap-1.5"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              <span>Create First Web Form</span>
-            </button>
-          )}
-        </div>
-      ) : subView === 'builder' && selectedForm ? (
-        /* SUB-VIEW 1: BUILDER & LIVE PREVIEW */
-        <div className="p-4 sm:p-6 grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
-          {/* Left Column: Settings & Field Designer */}
-          <form onSubmit={handleSaveForm} className="xl:col-span-7 space-y-6">
-            {/* Action Header */}
-            <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-zinc-200 dark:border-zinc-800">
-              <div>
-                <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">Form Configuration</h3>
-                <p className="text-xs text-zinc-500">
-                  Slug <span className="font-mono text-zinc-700 dark:text-zinc-300">/{draftSlug}</span> ·{' '}
-                  {dirty ? 'Unsaved changes' : 'All changes saved'}
-                </p>
-              </div>
-              <div className="flex flex-wrap items-center gap-2">
-                {canWrite && (
-                  <>
-                    <button
-                      type="button"
-                      onClick={handleDuplicateForm}
-                      className="px-3 py-1.5 rounded-lg border border-zinc-300 dark:border-zinc-700 text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-zinc-800 inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
-                    >
-                      <Copy className="w-3.5 h-3.5" />
-                      <span>Duplicate</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={handleToggleStatus}
-                      className="px-3 py-1.5 rounded-lg border border-zinc-300 dark:border-zinc-700 text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-zinc-800 inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
-                    >
-                      {selectedForm.status === 'active' ? (
-                        <>
-                          <Pause className="w-3.5 h-3.5" />
-                          <span>Pause</span>
-                        </>
-                      ) : (
-                        <>
-                          <Play className="w-3.5 h-3.5" />
-                          <span>Activate</span>
-                        </>
-                      )}
-                    </button>
-                  </>
-                )}
-                {canDelete && (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setDeleteTarget({
-                        endpoint: `/api/crm-forms/${selectedForm.id}`,
-                        label: `${selectedForm.ref} (${selectedForm.name})`,
-                        warning: 'Deleting this form also removes its captured web submissions.',
-                        kind: 'form',
-                      })
-                    }
-                    className="px-3 py-1.5 rounded-lg border border-red-200 dark:border-red-900 text-xs font-medium text-red-700 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                    <span>Delete</span>
-                  </button>
-                )}
-                {canWrite && (
-                  <button
-                    type="submit"
-                    disabled={saving}
-                    className="px-4 py-1.5 rounded-lg bg-orange-700 hover:bg-orange-800 disabled:opacity-60 text-white text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
-                  >
-                    <Save className="w-3.5 h-3.5" />
-                    <span>{saving ? 'Saving...' : 'Save Changes'}</span>
-                  </button>
-                )}
-              </div>
-            </div>
-
-            {/* Section 1: Form Copy & CRM Sync */}
-            <div className="space-y-4">
-              <h4 className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">01. Copy &amp; CRM Routing</h4>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                <div>
-                  <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">Internal Form Name</label>
-                  <input
-                    type="text"
-                    required
-                    disabled={!canWrite}
-                    value={draftName}
-                    onChange={(e) => {
-                      setDraftName(e.target.value);
-                      setDirty(true);
-                    }}
-                    className="w-full px-3 py-2 text-xs rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">Embed URL Slug</label>
-                  <input
-                    type="text"
-                    required
-                    disabled={!canWrite}
-                    value={draftSlug}
-                    onChange={(e) => {
-                      setDraftSlug(toSlug(e.target.value));
-                      setDirty(true);
-                    }}
-                    className="w-full px-3 py-2 text-xs font-mono rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">Public Headline</label>
-                  <input
-                    type="text"
-                    required
-                    disabled={!canWrite}
-                    value={draftHeadline}
-                    onChange={(e) => {
-                      setDraftHeadline(e.target.value);
-                      setDirty(true);
-                    }}
-                    className="w-full px-3 py-2 text-xs rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">Submit Button Label</label>
-                  <input
-                    type="text"
-                    disabled={!canWrite}
-                    value={draftSubmitLabel}
-                    onChange={(e) => {
-                      setDraftSubmitLabel(e.target.value);
-                      setDirty(true);
-                    }}
-                    className="w-full px-3 py-2 text-xs rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950"
-                  />
-                </div>
-                <div className="sm:col-span-2">
-                  <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">Form Description</label>
-                  <textarea
-                    rows={2}
-                    disabled={!canWrite}
-                    value={draftDescription}
-                    onChange={(e) => {
-                      setDraftDescription(e.target.value);
-                      setDirty(true);
-                    }}
-                    className="w-full px-3 py-2 text-xs rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950"
-                  />
-                </div>
-                <div className="sm:col-span-2">
-                  <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">Confirmation Message</label>
-                  <input
-                    type="text"
-                    disabled={!canWrite}
-                    value={draftSuccessMessage}
-                    onChange={(e) => {
-                      setDraftSuccessMessage(e.target.value);
-                      setDirty(true);
-                    }}
-                    className="w-full px-3 py-2 text-xs rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">Optional Redirect URL</label>
-                  <input
-                    type="url"
-                    disabled={!canWrite}
-                    value={draftRedirectUrl}
-                    onChange={(e) => {
-                      setDraftRedirectUrl(e.target.value);
-                      setDirty(true);
-                    }}
-                    placeholder="https://yoursite.com/thank-you"
-                    className="w-full px-3 py-2 text-xs rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">Target CRM Record Type</label>
-                  <select
-                    disabled={!canWrite}
-                    value={draftPartyType}
-                    onChange={(e) => {
-                      setDraftPartyType(e.target.value as typeof draftPartyType);
-                      setDirty(true);
-                    }}
-                    className="w-full px-3 py-2 text-xs rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950"
-                  >
-                    <option value="prospect">Prospect</option>
-                    <option value="customer">Customer</option>
-                    <option value="supplier">Supplier</option>
-                    <option value="customer_supplier">Customer &amp; Supplier</option>
-                  </select>
-                </div>
-                <div className="sm:col-span-2">
-                  <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">
-                    Allowed Embed Origins <span className="font-normal text-zinc-500">(comma-separated URLs, or * for any website)</span>
-                  </label>
-                  <input
-                    type="text"
-                    disabled={!canWrite}
-                    value={draftAllowedOrigins}
-                    onChange={(e) => {
-                      setDraftAllowedOrigins(e.target.value);
-                      setDirty(true);
-                    }}
-                    placeholder="* or https://www.yourcompany.com, https://app.yourcompany.com"
-                    className="w-full px-3 py-2 text-xs font-mono rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950"
-                  />
-                </div>
-                <div className="sm:col-span-2">
-                  <label className="inline-flex items-center gap-2 text-xs text-zinc-700 dark:text-zinc-300 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      disabled={!canWrite}
-                      checked={draftAutoCreate}
-                      onChange={(e) => {
-                        setDraftAutoCreate(e.target.checked);
-                        setDirty(true);
-                      }}
-                      className="rounded border-zinc-300"
-                    />
-                    <span>Automatically create Third Party &amp; Primary Contact in CRM when submitted</span>
-                  </label>
-                </div>
-              </div>
-            </div>
-
-            {/* Section 2: Appearance */}
-            <div className="pt-5 border-t border-zinc-200 dark:border-zinc-800 space-y-4">
-              <h4 className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">02. Appearance &amp; Embed Styling</h4>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                <div>
-                  <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1.5">Accent Color</label>
-                  <div className="flex items-center gap-1.5 flex-wrap">
-                    {ACCENT_SWATCHES.map((hex) => (
-                      <button
-                        key={hex}
-                        type="button"
-                        disabled={!canWrite}
-                        onClick={() => {
-                          setDraftAccentColor(hex);
-                          setDirty(true);
-                        }}
-                        aria-label={`Select accent color ${hex}`}
-                        style={{ backgroundColor: hex }}
-                        className={`w-6 h-6 rounded-md border transition-transform ${
-                          draftAccentColor.toLowerCase() === hex.toLowerCase()
-                            ? 'ring-2 ring-offset-2 ring-zinc-900 dark:ring-zinc-100 border-white'
-                            : 'border-zinc-300 dark:border-zinc-700'
-                        }`}
-                      />
-                    ))}
-                    <input
-                      type="text"
-                      disabled={!canWrite}
-                      value={draftAccentColor}
-                      onChange={(e) => {
-                        setDraftAccentColor(e.target.value);
-                        setDirty(true);
-                      }}
-                      className="w-20 px-2 py-1 text-xs font-mono rounded-md border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950"
-                    />
-                  </div>
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1.5">Embed Surface Theme</label>
-                  <div className="inline-flex items-center p-1 rounded-lg bg-zinc-100 dark:bg-zinc-800">
-                    {(['light', 'dark', 'auto'] as const).map((t) => (
-                      <button
-                        key={t}
-                        type="button"
-                        disabled={!canWrite}
-                        onClick={() => {
-                          setDraftThemeMode(t);
-                          setDirty(true);
-                        }}
-                        className={`px-2.5 py-1 text-xs font-medium rounded-md capitalize whitespace-nowrap ${
-                          draftThemeMode === t
-                            ? 'bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100 shadow-xs'
-                            : 'text-zinc-600 dark:text-zinc-400'
-                        }`}
-                      >
-                        {t}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1.5">Corner Style</label>
-                  <div className="inline-flex items-center p-1 rounded-lg bg-zinc-100 dark:bg-zinc-800">
-                    {(['sharp', 'rounded', 'soft'] as const).map((r) => (
-                      <button
-                        key={r}
-                        type="button"
-                        disabled={!canWrite}
-                        onClick={() => {
-                          setDraftBorderRadius(r);
-                          setDirty(true);
-                        }}
-                        className={`px-2.5 py-1 text-xs font-medium rounded-md capitalize whitespace-nowrap ${
-                          draftBorderRadius === r
-                            ? 'bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100 shadow-xs'
-                            : 'text-zinc-600 dark:text-zinc-400'
-                        }`}
-                      >
-                        {r}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            {/* Section 3: Field Designer */}
-            <div className="pt-5 border-t border-zinc-200 dark:border-zinc-800 space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <h4 className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
-                    03. Form Fields &amp; CRM Mapping ({draftFields.length})
-                  </h4>
-                  <p className="text-[11px] text-zinc-500">
-                    Configure inputs, validation rules, and which CRM directory property each field populates.
-                  </p>
-                </div>
-                {canWrite && (
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        addField({
-                          key: 'website',
-                          label: 'Website',
-                          type: 'url',
-                          placeholder: 'https://company.com',
-                          crmMapping: 'website',
-                        })
-                      }
-                      className="px-2.5 py-1.5 rounded-md border border-zinc-200 dark:border-zinc-700 text-[11px] font-medium text-zinc-700 dark:text-zinc-300 hover:bg-zinc-50 dark:hover:bg-zinc-800 whitespace-nowrap"
-                    >
-                      + Website
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        addField({
-                          key: 'country',
-                          label: 'Country',
-                          type: 'text',
-                          placeholder: 'United States',
-                          crmMapping: 'country',
-                        })
-                      }
-                      className="px-2.5 py-1.5 rounded-md border border-zinc-200 dark:border-zinc-700 text-[11px] font-medium text-zinc-700 dark:text-zinc-300 hover:bg-zinc-50 dark:hover:bg-zinc-800 whitespace-nowrap"
-                    >
-                      + Country
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        addField({
-                          key: 'marketing_consent',
-                          label: 'I agree to receive follow-up communications regarding this inquiry.',
-                          type: 'checkbox',
-                          required: true,
-                          crmMapping: 'none',
-                        })
-                      }
-                      className="px-2.5 py-1.5 rounded-md border border-zinc-200 dark:border-zinc-700 text-[11px] font-medium text-zinc-700 dark:text-zinc-300 hover:bg-zinc-50 dark:hover:bg-zinc-800 whitespace-nowrap"
-                    >
-                      + Consent
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => addField()}
-                      className="px-3 py-1.5 rounded-lg bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900 text-xs font-medium inline-flex items-center gap-1 whitespace-nowrap"
-                    >
-                      <Plus className="w-3.5 h-3.5" />
-                      <span>Add Field</span>
-                    </button>
-                  </div>
-                )}
-              </div>
-
-              <div className="divide-y divide-zinc-200 dark:divide-zinc-800 border border-zinc-200 dark:border-zinc-800 rounded-xl overflow-hidden">
-                {draftFields.map((fld, idx) => (
-                  <div key={fld.id} className="p-3.5 bg-zinc-50/50 dark:bg-zinc-950/30 space-y-3">
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-2 text-xs text-zinc-500 tabular-nums">
-                        <span className="font-mono font-semibold text-zinc-700 dark:text-zinc-300">
-                          {String(idx + 1).padStart(2, '0')}
-                        </span>
-                        <span>·</span>
-                        <span className="font-mono text-[11px]">{fld.key}</span>
-                      </div>
-                      {canWrite && (
-                        <div className="flex items-center gap-1">
-                          <button
-                            type="button"
-                            disabled={idx === 0}
-                            onClick={() => moveField(idx, -1)}
-                            aria-label="Move field up"
-                            className="p-1 rounded text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100 disabled:opacity-30"
-                          >
-                            <ArrowUp className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            disabled={idx === draftFields.length - 1}
-                            onClick={() => moveField(idx, 1)}
-                            aria-label="Move field down"
-                            className="p-1 rounded text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100 disabled:opacity-30"
-                          >
-                            <ArrowDown className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => removeField(idx)}
-                            aria-label="Remove field"
-                            className="p-1 rounded text-zinc-500 hover:text-red-600"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      )}
-                    </div>
-
-                    <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
-                      <div className="sm:col-span-5">
-                        <label className="block text-[11px] text-zinc-500 mb-1">Field Label</label>
-                        <input
-                          type="text"
-                          disabled={!canWrite}
-                          value={fld.label}
-                          onChange={(e) => updateField(idx, { label: e.target.value })}
-                          className="w-full px-2.5 py-1.5 text-xs rounded-md border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900"
-                        />
-                      </div>
-                      <div className="sm:col-span-3">
-                        <label className="block text-[11px] text-zinc-500 mb-1">Input Type</label>
-                        <select
-                          disabled={!canWrite}
-                          value={fld.type}
-                          onChange={(e) => updateField(idx, { type: e.target.value as CrmFieldType })}
-                          className="w-full px-2.5 py-1.5 text-xs rounded-md border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900"
-                        >
-                          {FIELD_TYPES.map((t) => (
-                            <option key={t.value} value={t.value}>
-                              {t.label}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                      <div className="sm:col-span-4">
-                        <label className="block text-[11px] text-zinc-500 mb-1">CRM Field Mapping</label>
-                        <select
-                          disabled={!canWrite}
-                          value={fld.crmMapping || 'none'}
-                          onChange={(e) => updateField(idx, { crmMapping: e.target.value as CrmFieldMapping })}
-                          className="w-full px-2.5 py-1.5 text-xs rounded-md border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900"
-                        >
-                          {CRM_MAPPINGS.map((m) => (
-                            <option key={m.value} value={m.value}>
-                              {m.label}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                      <div className="sm:col-span-4">
-                        <label className="block text-[11px] text-zinc-500 mb-1">API Key</label>
-                        <input
-                          type="text"
-                          disabled={!canWrite}
-                          value={fld.key}
-                          onChange={(e) => updateField(idx, { key: toSnakeKey(e.target.value) })}
-                          className="w-full px-2.5 py-1.5 text-xs font-mono rounded-md border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900"
-                        />
-                      </div>
-                      <div className="sm:col-span-6">
-                        <label className="block text-[11px] text-zinc-500 mb-1">Placeholder</label>
-                        <input
-                          type="text"
-                          disabled={!canWrite || fld.type === 'checkbox'}
-                          value={fld.placeholder}
-                          onChange={(e) => updateField(idx, { placeholder: e.target.value })}
-                          className="w-full px-2.5 py-1.5 text-xs rounded-md border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 disabled:opacity-50"
-                        />
-                      </div>
-                      <div className="sm:col-span-2 flex items-end pb-1.5">
-                        <label className="inline-flex items-center gap-1.5 text-xs text-zinc-700 dark:text-zinc-300 cursor-pointer">
-                          <input
-                            type="checkbox"
-                            disabled={!canWrite}
-                            checked={fld.required}
-                            onChange={(e) => updateField(idx, { required: e.target.checked })}
-                            className="rounded border-zinc-300"
-                          />
-                          <span>Required</span>
-                        </label>
-                      </div>
-                      {fld.type === 'select' && (
-                        <div className="sm:col-span-12">
-                          <label className="block text-[11px] text-zinc-500 mb-1">Dropdown Options (comma-separated)</label>
-                          <input
-                            type="text"
-                            disabled={!canWrite}
-                            value={(fld.options ?? []).join(', ')}
-                            onChange={(e) =>
-                              updateField(idx, {
-                                options: e.target.value
-                                  .split(',')
-                                  .map((o) => o.trim())
-                                  .filter(Boolean),
-                              })
-                            }
-                            className="w-full px-2.5 py-1.5 text-xs rounded-md border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900"
-                          />
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-          </form>
-
-          {/* Right Column: Live Embed Preview */}
-          <div className="xl:col-span-5 xl:sticky xl:top-20 space-y-3">
-            <div className="flex items-center justify-between gap-2">
-              <div>
-                <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">Live Widget Preview</h3>
-                <p className="text-xs text-zinc-500">Matches what visitors see on your website.</p>
-              </div>
-              <a
-                href={`/?crm-form=${encodeURIComponent(selectedForm.slug)}`}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="px-3 py-1.5 rounded-lg border border-zinc-300 dark:border-zinc-700 text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-zinc-800 inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
-              >
-                <ExternalLink className="w-3.5 h-3.5" />
-                <span>Open Live Form</span>
-              </a>
-            </div>
-
-            <div className="p-4 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-100/80 dark:bg-zinc-950">
-              {previewDone ? (
-                <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-xl p-6 text-center space-y-3">
-                  <Check className="w-8 h-8 text-emerald-600 mx-auto" />
-                  <p className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">Preview Submission Triggered</p>
-                  <p className="text-xs text-zinc-600 dark:text-zinc-400">
-                    {draftSuccessMessage || 'Thank you! Our team has received your inquiry.'}
-                  </p>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setPreviewDone(false);
-                      setPreviewValues({});
-                    }}
-                    className="px-3.5 py-1.5 rounded-lg border border-zinc-300 dark:border-zinc-700 text-xs font-medium inline-flex items-center gap-1.5"
-                  >
-                    <RotateCcw className="w-3.5 h-3.5" />
-                    <span>Reset Preview</span>
-                  </button>
-                </div>
-              ) : (
-                <CrmFormRenderer
-                  headline={draftHeadline}
-                  description={draftDescription}
-                  submitLabel={draftSubmitLabel}
-                  accentColor={draftAccentColor}
-                  themeMode={draftThemeMode}
-                  borderRadius={draftBorderRadius}
-                  fields={draftFields}
-                  values={previewValues}
-                  onChange={(k, v) => setPreviewValues((prev) => ({ ...prev, [k]: v }))}
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    setPreviewDone(true);
-                  }}
-                  previewOnly
-                />
-              )}
-            </div>
-          </div>
-        </div>
-      ) : subView === 'embed' && selectedForm ? (
-        /* SUB-VIEW 2: EMBED & API SNIPPETS */
-        <div className="p-4 sm:p-6 space-y-6">
-          {selectedForm.status !== 'active' && (
-            <div className="p-3.5 rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 flex flex-wrap items-center justify-between gap-3 text-xs text-amber-900 dark:text-amber-200">
-              <span>
-                This form is currently <strong>paused</strong>. External websites will receive an unavailable notice until you activate it.
-              </span>
-              {canWrite && (
-                <button
-                  type="button"
-                  onClick={handleToggleStatus}
-                  className="px-3 py-1.5 rounded-lg bg-amber-700 hover:bg-amber-800 text-white text-xs font-medium whitespace-nowrap"
-                >
-                  Activate Form Now
-                </button>
-              )}
-            </div>
-          )}
-
-          {dirty && (
-            <div className="p-3 rounded-xl border border-orange-200 dark:border-orange-900 bg-orange-50 dark:bg-orange-950/30 flex flex-wrap items-center justify-between gap-3 text-xs text-orange-900 dark:text-orange-200">
-              <span>You have unsaved changes in the Builder tab. Save them so live embeds reflect your latest fields.</span>
-              {canWrite && (
-                <button
-                  type="button"
-                  onClick={() => handleSaveForm()}
-                  className="px-3 py-1.5 rounded-lg bg-orange-700 hover:bg-orange-800 text-white text-xs font-medium whitespace-nowrap"
-                >
-                  Save Changes
-                </button>
-              )}
-            </div>
-          )}
-
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-            {/* Method 1: Script Widget */}
-            <div className="border border-zinc-200 dark:border-zinc-800 rounded-xl p-5 space-y-3">
-              <div className="flex items-start justify-between gap-3">
-                <div>
-                  <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-                    1. Drop-In Website Widget (&lt;script&gt;)
-                  </h3>
-                  <p className="mt-1 text-xs text-zinc-500">
-                    Shadow-DOM isolated widget that inherits zero CSS conflicts on WordPress, Webflow, Shopify, or custom HTML sites.
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => copyText('script', scriptSnippet)}
-                  className="px-3 py-1.5 rounded-lg border border-zinc-300 dark:border-zinc-700 text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 hover:bg-zinc-50 dark:hover:bg-zinc-800"
-                >
-                  {copiedId === 'script' ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
-                  <span>{copiedId === 'script' ? 'Copied' : 'Copy Code'}</span>
-                </button>
-              </div>
-              <pre className="p-3.5 rounded-lg bg-zinc-950 text-zinc-100 text-[11px] font-mono overflow-x-auto leading-relaxed">
-                <code>{scriptSnippet}</code>
-              </pre>
-            </div>
-
-            {/* Method 2: Responsive Iframe */}
-            <div className="border border-zinc-200 dark:border-zinc-800 rounded-xl p-5 space-y-3">
-              <div className="flex items-start justify-between gap-3">
-                <div>
-                  <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-                    2. Responsive &lt;iframe&gt; Embed
-                  </h3>
-                  <p className="mt-1 text-xs text-zinc-500">
-                    Sandboxed embed with automatic height resizing via <span className="font-mono">postMessage</span>.
-                  </p>
-                </div>
-                <div className="flex items-center gap-2 shrink-0">
-                  <select
-                    value={iframeHeight}
-                    onChange={(e) => setIframeHeight(e.target.value as '520' | '620' | '760')}
-                    aria-label="Iframe fallback height"
-                    className="px-2 py-1.5 text-xs font-mono rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950"
-                  >
-                    <option value="520">520px</option>
-                    <option value="620">620px</option>
-                    <option value="760">760px</option>
-                  </select>
-                  <button
-                    type="button"
-                    onClick={() => copyText('iframe', iframeSnippet)}
-                    className="px-3 py-1.5 rounded-lg border border-zinc-300 dark:border-zinc-700 text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap hover:bg-zinc-50 dark:hover:bg-zinc-800"
-                  >
-                    {copiedId === 'iframe' ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
-                    <span>{copiedId === 'iframe' ? 'Copied' : 'Copy Code'}</span>
-                  </button>
-                </div>
-              </div>
-              <pre className="p-3.5 rounded-lg bg-zinc-950 text-zinc-100 text-[11px] font-mono overflow-x-auto leading-relaxed">
-                <code>{iframeSnippet}</code>
-              </pre>
-            </div>
-
-            {/* Method 3: Direct Public Link */}
-            <div className="border border-zinc-200 dark:border-zinc-800 rounded-xl p-5 space-y-3">
-              <div className="flex items-start justify-between gap-3">
-                <div>
-                  <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-                    3. Direct Shareable Form URL
-                  </h3>
-                  <p className="mt-1 text-xs text-zinc-500">
-                    Link directly from email signatures, social bios, QR codes, or website navigation buttons.
-                  </p>
-                </div>
-                <div className="flex items-center gap-2 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => copyText('url', directUrl)}
-                    className="px-3 py-1.5 rounded-lg border border-zinc-300 dark:border-zinc-700 text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap hover:bg-zinc-50 dark:hover:bg-zinc-800"
-                  >
-                    {copiedId === 'url' ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
-                    <span>{copiedId === 'url' ? 'Copied' : 'Copy URL'}</span>
-                  </button>
-                  <a
-                    href={directUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="px-3 py-1.5 rounded-lg bg-orange-700 hover:bg-orange-800 text-white text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap"
-                  >
-                    <ExternalLink className="w-3.5 h-3.5" />
-                    <span>Open</span>
-                  </a>
-                </div>
-              </div>
-              <div className="px-3.5 py-2.5 rounded-lg bg-zinc-100 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 text-xs font-mono text-zinc-800 dark:text-zinc-200 break-all">
-                {directUrl}
-              </div>
-            </div>
-
-            {/* Method 4: Headless Web App JSON API */}
-            <div className="border border-zinc-200 dark:border-zinc-800 rounded-xl p-5 space-y-3">
-              <div className="flex items-start justify-between gap-3">
-                <div>
-                  <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-                    4. Web App Headless JSON API (React / Next.js / Mobile)
-                  </h3>
-                  <p className="mt-1 text-xs text-zinc-500">
-                    Post directly from your own custom frontend UI with full CORS support.
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => copyText('api', apiSnippet)}
-                  className="px-3 py-1.5 rounded-lg border border-zinc-300 dark:border-zinc-700 text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 hover:bg-zinc-50 dark:hover:bg-zinc-800"
-                >
-                  {copiedId === 'api' ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
-                  <span>{copiedId === 'api' ? 'Copied' : 'Copy Fetch'}</span>
-                </button>
-              </div>
-              <pre className="p-3.5 rounded-lg bg-zinc-950 text-zinc-100 text-[11px] font-mono overflow-x-auto leading-relaxed">
-                <code>{apiSnippet}</code>
-              </pre>
-            </div>
-          </div>
-        </div>
-      ) : (
-        /* SUB-VIEW 3: CAPTURED WEB LEADS */
-        <div>
-          <div className="p-4 sm:px-5 border-b border-zinc-200 dark:border-zinc-800 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-2.5">
+  function renderSubmissionsTable() {
+    return (
+      <div>
+        <div className="p-4 sm:px-5 border-b border-zinc-200 dark:border-zinc-800 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2.5">
+            {viewMode === 'list' && (
               <select
                 value={leadFormFilter}
                 onChange={(e) => setLeadFormFilter(e.target.value)}
-                aria-label="Filter leads by web form"
+                aria-label="Filter submissions by form"
                 className="px-3 py-1.5 text-xs rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-950"
               >
-                <option value="all">All Web Forms ({submissions.length})</option>
+                <option value="all">All Forms ({submissions.length})</option>
                 {forms.map((f) => (
                   <option key={f.id} value={f.id}>
                     {f.name} ({f.submission_count ?? 0})
                   </option>
                 ))}
               </select>
+            )}
 
-              <div className="inline-flex items-center p-1 rounded-lg bg-zinc-100 dark:bg-zinc-800/70">
-                {(['all', 'new', 'reviewed', 'converted', 'archived'] as const).map((st) => (
-                  <button
-                    key={st}
-                    type="button"
-                    onClick={() => setLeadStatusFilter(st)}
-                    className={`px-2.5 py-1 text-xs font-medium rounded-md capitalize transition-colors whitespace-nowrap ${
-                      leadStatusFilter === st
-                        ? 'bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100 shadow-xs'
-                        : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900'
-                    }`}
-                  >
-                    {st}
-                  </button>
-                ))}
+            <div className="inline-flex items-center p-1 rounded-lg bg-zinc-100 dark:bg-zinc-800/70">
+              {(['all', 'new', 'reviewed', 'converted', 'archived'] as const).map((st) => (
+                <button
+                  key={st}
+                  type="button"
+                  onClick={() => setLeadStatusFilter(st)}
+                  className={`px-2.5 py-1 text-xs font-medium rounded-md capitalize transition-colors whitespace-nowrap ${
+                    leadStatusFilter === st
+                      ? 'bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100 shadow-xs'
+                      : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900'
+                  }`}
+                >
+                  {st}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2.5">
+            <div className="relative flex-1 sm:w-64">
+              <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-3 top-2.5" />
+              <input
+                type="text"
+                value={leadSearch}
+                onChange={(e) => setLeadSearch(e.target.value)}
+                placeholder="Search lead, company, email..."
+                className="w-full pl-8 pr-3 py-1.5 text-xs rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950"
+              />
+            </div>
+            <button
+              type="button"
+              onClick={handleExportLeadsPdf}
+              className="px-3 py-1.5 rounded-lg border border-zinc-300 dark:border-zinc-700 text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-zinc-800 inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+            >
+              <FileDown className="w-3.5 h-3.5" />
+              <span>Export PDF</span>
+            </button>
+          </div>
+        </div>
+
+        {filteredSubmissions.length === 0 ? (
+          <div className="p-12 text-center">
+            <p className="text-sm font-medium text-zinc-800 dark:text-zinc-200">No form submissions yet</p>
+            <p className="mt-1 text-xs text-zinc-500">
+              Publish your embed code or share the direct link to start receiving leads in CRM.
+            </p>
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-sm">
+              <thead>
+                <tr className="border-b border-zinc-200 dark:border-zinc-800 bg-zinc-50/70 dark:bg-zinc-950/50 text-xs text-zinc-500">
+                  <th className="py-3 px-4 font-medium">Lead Ref</th>
+                  <th className="py-3 px-4 font-medium">Organization &amp; Contact</th>
+                  <th className="py-3 px-4 font-medium">Form &amp; Origin</th>
+                  <th className="py-3 px-4 font-medium">CRM Record</th>
+                  <th className="py-3 px-4 font-medium">Status</th>
+                  <th className="py-3 px-4 font-medium text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800">
+                {filteredSubmissions.map((sub) => {
+                  const originHref = safeOriginHref(sub.source_origin);
+                  return (
+                    <tr key={sub.id} className="hover:bg-zinc-50 dark:hover:bg-zinc-800/40 transition-colors">
+                      <td className="py-3 px-4 align-top">
+                        <div className="font-mono text-xs font-medium text-orange-700 dark:text-orange-400 tabular-nums">
+                          {sub.ref}
+                        </div>
+                        <div className="text-[11px] text-zinc-500 tabular-nums">{formatDate(sub.created_at)}</div>
+                      </td>
+                      <td className="py-3 px-4 align-top">
+                        <div className="font-medium text-xs text-zinc-900 dark:text-zinc-100">
+                          {sub.company_name || sub.contact_name || 'Anonymous Inquiry'}
+                        </div>
+                        <div className="text-xs text-zinc-600 dark:text-zinc-400">
+                          {[sub.contact_name, sub.job_title].filter(Boolean).join(' · ') || '—'}
+                        </div>
+                        <div className="text-[11px] text-zinc-500">
+                          {[sub.email, sub.phone].filter(Boolean).join(' · ') || '—'}
+                        </div>
+                      </td>
+                      <td className="py-3 px-4 align-top text-xs">
+                        <div className="font-medium text-zinc-800 dark:text-zinc-200">{sub.form_name || sub.form_ref}</div>
+                        {originHref ? (
+                          <a
+                            href={originHref}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="text-[11px] text-zinc-500 hover:text-orange-700 dark:hover:text-orange-400 underline truncate block max-w-[220px]"
+                          >
+                            {sub.source_origin}
+                          </a>
+                        ) : (
+                          <div className="text-[11px] text-zinc-500 truncate max-w-[220px]">
+                            {sub.source_origin || 'Direct submission'}
+                          </div>
+                        )}
+                      </td>
+                      <td className="py-3 px-4 align-top text-xs">
+                        {sub.third_party_id ? (
+                          <button
+                            type="button"
+                            onClick={() => onOpenPartyCard(sub.third_party_id!)}
+                            className="text-left group"
+                          >
+                            <div className="font-mono font-medium text-orange-700 dark:text-orange-400 group-hover:underline">
+                              {sub.third_party_ref}
+                            </div>
+                            <div className="text-[11px] text-zinc-500 truncate max-w-[160px]">
+                              {sub.third_party_name}
+                            </div>
+                          </button>
+                        ) : canWrite ? (
+                          <button
+                            type="button"
+                            disabled={convertingId === sub.id}
+                            onClick={() => handleConvertSubmission(sub.id)}
+                            className="px-2.5 py-1 rounded-md border border-orange-300 dark:border-orange-800 text-[11px] font-medium text-orange-700 dark:text-orange-300 hover:bg-orange-50 dark:hover:bg-orange-950/40 inline-flex items-center gap-1 whitespace-nowrap disabled:opacity-50"
+                          >
+                            <UserPlus className="w-3 h-3" />
+                            <span>{convertingId === sub.id ? 'Adding...' : 'Add to CRM'}</span>
+                          </button>
+                        ) : (
+                          <span className="text-xs text-zinc-400">Unlinked</span>
+                        )}
+                      </td>
+                      <td className="py-3 px-4 align-top">
+                        {canWrite ? (
+                          <select
+                            value={sub.lead_status}
+                            onChange={(e) =>
+                              handleStatusChange(sub.id, e.target.value as CrmWebSubmission['lead_status'])
+                            }
+                            aria-label={`Lead status for ${sub.ref}`}
+                            className="px-2 py-1 text-xs rounded-md border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-950"
+                          >
+                            <option value="new">New Lead</option>
+                            <option value="reviewed">Reviewed</option>
+                            <option value="converted">Converted</option>
+                            <option value="archived">Archived</option>
+                          </select>
+                        ) : (
+                          <StatusText status={sub.lead_status} />
+                        )}
+                      </td>
+                      <td className="py-3 px-4 align-top text-right whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => setInspectLead(sub)}
+                            title="Inspect submission"
+                            aria-label={`Inspect ${sub.ref}`}
+                            className="p-1.5 rounded-md text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                          >
+                            <Eye className="w-3.5 h-3.5" />
+                          </button>
+                          {canDelete && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setDeleteTarget({
+                                  endpoint: `/api/crm-form-submissions/${sub.id}`,
+                                  label: `${sub.ref} (${sub.company_name || sub.contact_name || 'Submission'})`,
+                                  kind: 'submission',
+                                })
+                              }
+                              title="Delete submission"
+                              aria-label={`Delete ${sub.ref}`}
+                              className="p-1.5 rounded-md text-zinc-500 hover:text-red-600 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  if (loading) {
+    return <div className="p-8 text-center text-sm text-zinc-500">Loading web form builder...</div>;
+  }
+
+  return (
+    <div>
+      {viewMode === 'list' ? (
+        /* LEVEL 1: FORMS & SUBMISSIONS INDEX */
+        <div className="divide-y divide-zinc-200 dark:divide-zinc-800">
+          <div className="p-4 sm:px-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-3">
+              <div className="inline-flex items-center p-1 rounded-lg bg-zinc-100 dark:bg-zinc-800">
+                <button
+                  type="button"
+                  onClick={() => setListSection('forms')}
+                  className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 tabular-nums ${
+                    listSection === 'forms'
+                      ? 'bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100 shadow-xs'
+                      : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
+                  }`}
+                >
+                  Forms ({forms.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setListSection('submissions')}
+                  className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 tabular-nums ${
+                    listSection === 'submissions'
+                      ? 'bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100 shadow-xs'
+                      : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
+                  }`}
+                >
+                  Submissions ({submissions.length})
+                </button>
+              </div>
+              <div className="text-xs text-zinc-500">
+                Build embeddable contact &amp; quote forms for websites and web applications.
               </div>
             </div>
 
             <div className="flex items-center gap-2.5">
-              <div className="relative flex-1 sm:w-64">
-                <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-3 top-2.5" />
-                <input
-                  type="text"
-                  value={leadSearch}
-                  onChange={(e) => setLeadSearch(e.target.value)}
-                  placeholder="Search lead, company, origin..."
-                  className="w-full pl-8 pr-3 py-1.5 text-xs rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950"
-                />
-              </div>
-              <button
-                type="button"
-                onClick={handleExportLeadsPdf}
-                className="px-3 py-1.5 rounded-lg border border-zinc-300 dark:border-zinc-700 text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-zinc-800 inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
-              >
-                <FileDown className="w-3.5 h-3.5" />
-                <span>Export PDF</span>
-              </button>
+              {listSection === 'forms' && forms.length > 0 && (
+                <div className="relative flex-1 sm:w-56">
+                  <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-3 top-2.5" />
+                  <input
+                    type="text"
+                    value={formSearch}
+                    onChange={(e) => setFormSearch(e.target.value)}
+                    placeholder="Search forms..."
+                    className="w-full pl-8 pr-3 py-1.5 text-xs rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950"
+                  />
+                </div>
+              )}
+              {canWrite && (
+                <button
+                  type="button"
+                  onClick={() => setCreateOpen(true)}
+                  className="px-4 py-2 rounded-lg bg-zinc-900 hover:bg-zinc-800 dark:bg-orange-700 dark:hover:bg-orange-800 text-white text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Create form</span>
+                </button>
+              )}
             </div>
           </div>
 
-          {filteredSubmissions.length === 0 ? (
-            <div className="p-12 text-center">
-              <p className="text-sm font-medium text-zinc-800 dark:text-zinc-200">No web submissions match this filter</p>
-              <p className="mt-1 text-xs text-zinc-500">
-                Embed a form on your website or open the live form link to capture new CRM leads.
-              </p>
+          <div className="px-4 sm:px-5 py-3">
+            <FeatureGuide
+              title={LIST_SECTION_GUIDES[listSection].title}
+              description={LIST_SECTION_GUIDES[listSection].description}
+            />
+          </div>
+
+          {listSection === 'submissions' ? (
+            renderSubmissionsTable()
+          ) : filteredForms.length === 0 ? (
+            <div className="p-12 text-center space-y-3">
+              <Globe className="w-8 h-8 text-zinc-400 mx-auto" />
+              <div>
+                <p className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                  {forms.length === 0 ? 'No Web Forms Created Yet' : 'No Forms Match Your Search'}
+                </p>
+                <p className="mt-1 text-xs text-zinc-500 max-w-md mx-auto">
+                  Create a contact or quote form with drag-and-drop elements and embed it anywhere via script or iframe.
+                </p>
+              </div>
+              {canWrite && forms.length === 0 && (
+                <button
+                  type="button"
+                  onClick={() => setCreateOpen(true)}
+                  className="px-4 py-2 rounded-lg bg-zinc-900 hover:bg-zinc-800 dark:bg-orange-700 dark:hover:bg-orange-800 text-white text-xs font-medium inline-flex items-center gap-1.5"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Create form</span>
+                </button>
+              )}
             </div>
           ) : (
             <div className="overflow-x-auto">
               <table className="w-full text-left text-sm">
                 <thead>
                   <tr className="border-b border-zinc-200 dark:border-zinc-800 bg-zinc-50/70 dark:bg-zinc-950/50 text-xs text-zinc-500">
-                    <th className="py-3 px-4 font-medium">Lead Ref</th>
-                    <th className="py-3 px-4 font-medium">Organization &amp; Contact</th>
-                    <th className="py-3 px-4 font-medium">Form &amp; Origin</th>
-                    <th className="py-3 px-4 font-medium">CRM Record</th>
+                    <th className="py-3 px-4 font-medium">Form Name</th>
+                    <th className="py-3 px-4 font-medium">Embed Slug</th>
+                    <th className="py-3 px-4 font-medium text-right">Submissions</th>
+                    <th className="py-3 px-4 font-medium text-right">CRM Synced</th>
                     <th className="py-3 px-4 font-medium">Status</th>
+                    <th className="py-3 px-4 font-medium">Updated</th>
                     <th className="py-3 px-4 font-medium text-right">Actions</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800">
-                  {filteredSubmissions.map((sub) => {
-                    const originHref = safeOriginHref(sub.source_origin);
-                    return (
-                      <tr key={sub.id} className="hover:bg-zinc-50 dark:hover:bg-zinc-800/40 transition-colors">
-                        <td className="py-3 px-4 align-top">
-                          <div className="font-mono text-xs font-medium text-orange-700 dark:text-orange-400 tabular-nums">
-                            {sub.ref}
-                          </div>
-                          <div className="text-[11px] text-zinc-500 tabular-nums">{formatDate(sub.created_at)}</div>
-                        </td>
-                        <td className="py-3 px-4 align-top">
-                          <div className="font-medium text-xs text-zinc-900 dark:text-zinc-100">
-                            {sub.company_name || sub.contact_name || 'Anonymous Inquiry'}
-                          </div>
-                          <div className="text-xs text-zinc-600 dark:text-zinc-400">
-                            {[sub.contact_name, sub.job_title].filter(Boolean).join(' · ') || '—'}
-                          </div>
-                          <div className="text-[11px] text-zinc-500">
-                            {[sub.email, sub.phone].filter(Boolean).join(' · ') || '—'}
-                          </div>
-                        </td>
-                        <td className="py-3 px-4 align-top text-xs">
-                          <div className="font-medium text-zinc-800 dark:text-zinc-200">{sub.form_name || sub.form_ref}</div>
-                          {originHref ? (
-                            <a
-                              href={originHref}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="text-[11px] text-zinc-500 hover:text-orange-700 dark:hover:text-orange-400 underline truncate block max-w-[220px]"
-                            >
-                              {sub.source_origin}
-                            </a>
-                          ) : (
-                            <div className="text-[11px] text-zinc-500 truncate max-w-[220px]">
-                              {sub.source_origin || 'Direct submission'}
-                            </div>
-                          )}
-                        </td>
-                        <td className="py-3 px-4 align-top text-xs">
-                          {sub.third_party_id ? (
-                            <button
-                              type="button"
-                              onClick={() => onOpenPartyCard(sub.third_party_id!)}
-                              className="text-left group"
-                            >
-                              <div className="font-mono font-medium text-orange-700 dark:text-orange-400 group-hover:underline">
-                                {sub.third_party_ref}
-                              </div>
-                              <div className="text-[11px] text-zinc-500 truncate max-w-[160px]">
-                                {sub.third_party_name}
-                              </div>
-                            </button>
-                          ) : canWrite ? (
-                            <button
-                              type="button"
-                              disabled={convertingId === sub.id}
-                              onClick={() => handleConvertSubmission(sub.id)}
-                              className="px-2.5 py-1 rounded-md border border-orange-300 dark:border-orange-800 text-[11px] font-medium text-orange-700 dark:text-orange-300 hover:bg-orange-50 dark:hover:bg-orange-950/40 inline-flex items-center gap-1 whitespace-nowrap disabled:opacity-50"
-                            >
-                              <UserPlus className="w-3 h-3" />
-                              <span>{convertingId === sub.id ? 'Adding...' : 'Add to CRM'}</span>
-                            </button>
-                          ) : (
-                            <span className="text-xs text-zinc-400">Unlinked</span>
-                          )}
-                        </td>
-                        <td className="py-3 px-4 align-top">
-                          {canWrite ? (
-                            <select
-                              value={sub.lead_status}
-                              onChange={(e) =>
-                                handleStatusChange(sub.id, e.target.value as CrmWebSubmission['lead_status'])
-                              }
-                              aria-label={`Lead status for ${sub.ref}`}
-                              className="px-2 py-1 text-xs rounded-md border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-950"
-                            >
-                              <option value="new">New Lead</option>
-                              <option value="reviewed">Reviewed</option>
-                              <option value="converted">Converted</option>
-                              <option value="archived">Archived</option>
-                            </select>
-                          ) : (
-                            <StatusText status={sub.lead_status} />
-                          )}
-                        </td>
-                        <td className="py-3 px-4 align-top text-right whitespace-nowrap">
-                          <div className="inline-flex items-center gap-1">
-                            <button
-                              type="button"
-                              onClick={() => setInspectLead(sub)}
-                              title="Inspect submission"
-                              aria-label={`Inspect ${sub.ref}`}
-                              className="p-1.5 rounded-md text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-800"
-                            >
-                              <Eye className="w-3.5 h-3.5" />
-                            </button>
-                            {canDelete && (
+                  {filteredForms.map((f) => (
+                    <tr
+                      key={f.id}
+                      onClick={() => openFormEditor(f.id, 'elements')}
+                      className="cursor-pointer hover:bg-zinc-50 dark:hover:bg-zinc-800/40 transition-colors"
+                    >
+                      <td className="py-3 px-4">
+                        <div className="font-medium text-xs text-zinc-900 dark:text-zinc-100">{f.name}</div>
+                        <div className="text-[11px] font-mono text-zinc-500">{f.ref} · {parseCrmFormFields(f.fields_json).length} elements</div>
+                      </td>
+                      <td className="py-3 px-4 font-mono text-xs text-zinc-600 dark:text-zinc-400">
+                        /{f.slug}
+                      </td>
+                      <td className="py-3 px-4 font-mono tabular-nums text-xs text-right text-zinc-900 dark:text-zinc-100">
+                        {f.submission_count ?? 0}
+                      </td>
+                      <td className="py-3 px-4 font-mono tabular-nums text-xs text-right text-zinc-600 dark:text-zinc-400">
+                        {f.converted_count ?? 0}
+                      </td>
+                      <td className="py-3 px-4">
+                        <StatusText status={f.status} />
+                      </td>
+                      <td className="py-3 px-4 text-xs text-zinc-500 tabular-nums">
+                        {formatDate(f.updated_at)}
+                      </td>
+                      <td className="py-3 px-4 text-right whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
+                        <div className="inline-flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => openFormEditor(f.id, 'elements')}
+                            title="Edit form elements"
+                            aria-label={`Edit ${f.name}`}
+                            className="p-1.5 rounded-md text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openFormEditor(f.id, 'publish')}
+                            title="Publish & embed code"
+                            aria-label={`Publish ${f.name}`}
+                            className="p-1.5 rounded-md text-zinc-500 hover:text-orange-700 dark:hover:text-orange-400 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                          >
+                            <Code2 className="w-3.5 h-3.5" />
+                          </button>
+                          {canWrite && (
+                            <>
                               <button
                                 type="button"
-                                onClick={() =>
-                                  setDeleteTarget({
-                                    endpoint: `/api/crm-form-submissions/${sub.id}`,
-                                    label: `${sub.ref} (${sub.company_name || sub.contact_name || 'Submission'})`,
-                                    kind: 'submission',
-                                  })
-                                }
-                                title="Delete submission"
-                                aria-label={`Delete ${sub.ref}`}
-                                className="p-1.5 rounded-md text-zinc-500 hover:text-red-600 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                                onClick={() => handleDuplicateForm(f)}
+                                title="Duplicate form"
+                                aria-label={`Duplicate ${f.name}`}
+                                className="p-1.5 rounded-md text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-800"
                               >
-                                <Trash2 className="w-3.5 h-3.5" />
+                                <CopyPlus className="w-3.5 h-3.5" />
                               </button>
-                            )}
-                          </div>
-                        </td>
-                      </tr>
-                    );
-                  })}
+                              <button
+                                type="button"
+                                onClick={() => handleToggleStatus(f)}
+                                title={f.status === 'active' ? 'Pause form' : 'Activate form'}
+                                aria-label={f.status === 'active' ? `Pause ${f.name}` : `Activate ${f.name}`}
+                                className="p-1.5 rounded-md text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                              >
+                                {f.status === 'active' ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
+                              </button>
+                            </>
+                          )}
+                          {canDelete && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setDeleteTarget({
+                                  endpoint: `/api/crm-forms/${f.id}`,
+                                  label: `${f.ref} (${f.name})`,
+                                  warning: 'Deleting this form also removes its captured web submissions.',
+                                  kind: 'form',
+                                })
+                              }
+                              title="Delete form"
+                              aria-label={`Delete ${f.name}`}
+                              className="p-1.5 rounded-md text-zinc-500 hover:text-red-600 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
                 </tbody>
               </table>
             </div>
           )}
         </div>
-      )}
+      ) : selectedForm ? (
+        /* LEVEL 2: HULK-STYLE FORM BUILDER WORKSPACE */
+        <div className="bg-zinc-50/70 dark:bg-zinc-950/40">
+          {/* Top Breadcrumb + Save Bar */}
+          <div className="px-5 py-3.5 bg-white dark:bg-zinc-900 border-b border-zinc-200 dark:border-zinc-800 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-3 min-w-0">
+              <button
+                type="button"
+                onClick={() => setViewMode('list')}
+                className="inline-flex items-center gap-1.5 text-xs font-medium text-zinc-600 dark:text-zinc-300 hover:text-zinc-900 dark:hover:text-white whitespace-nowrap shrink-0"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                <span>Forms</span>
+              </button>
+              <span className="text-zinc-300 dark:text-zinc-700">/</span>
+              <span className="text-sm font-semibold text-zinc-900 dark:text-zinc-100 truncate max-w-[260px]">
+                {draftName || selectedForm.name}
+              </span>
+              <StatusText status={selectedForm.status} />
+              <span className="text-xs text-zinc-400 hidden sm:inline">
+                {dirty ? 'Unsaved changes' : 'Saved'}
+              </span>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <a
+                href={directUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="px-3 py-1.5 rounded-lg border border-zinc-300 dark:border-zinc-700 text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-zinc-800 inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+              >
+                <ExternalLink className="w-3.5 h-3.5" />
+                <span>Open live</span>
+              </a>
+              {canWrite && (
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={handleSaveForm}
+                  className="px-4 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 dark:bg-orange-700 dark:hover:bg-orange-800 disabled:opacity-60 text-white text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                >
+                  <Save className="w-3.5 h-3.5" />
+                  <span>{saving ? 'Saving...' : 'Save'}</span>
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Hulk-Style 4-Tab Bar (+ Submissions) */}
+          <div className="px-5 pt-4 pb-2 flex flex-wrap items-center gap-1.5">
+            {(
+              [
+                { key: 'elements', label: 'Elements' },
+                { key: 'appearance', label: 'Appearance' },
+                { key: 'settings', label: 'Settings' },
+                { key: 'publish', label: 'Publish' },
+                { key: 'submissions', label: `Submissions (${formScopedSubmissionCount})` },
+              ] as const
+            ).map((t) => (
+              <button
+                key={t.key}
+                type="button"
+                onClick={() => setEditorTab(t.key)}
+                className={`px-3.5 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 ${
+                  editorTab === t.key
+                    ? 'bg-zinc-200/80 dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100'
+                    : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200 hover:bg-zinc-200/40 dark:hover:bg-zinc-800/40'
+                }`}
+              >
+                {t.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="px-5 pb-3">
+            <FeatureGuide
+              title={EDITOR_TAB_GUIDES[editorTab].title}
+              description={EDITOR_TAB_GUIDES[editorTab].description}
+            />
+          </div>
+
+          {/* Main Workspace Area */}
+          {editorTab === 'publish' ? (
+            <div className="p-5 space-y-5">
+              {selectedForm.status !== 'active' && (
+                <div className="p-3.5 rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 flex flex-wrap items-center justify-between gap-3 text-xs text-amber-900 dark:text-amber-200">
+                  <span>
+                    This form is currently <strong>paused</strong>. External websites cannot submit until it is activated.
+                  </span>
+                  {canWrite && (
+                    <button
+                      type="button"
+                      onClick={() => handleToggleStatus(selectedForm)}
+                      className="px-3 py-1.5 rounded-lg bg-amber-700 hover:bg-amber-800 text-white text-xs font-medium whitespace-nowrap"
+                    >
+                      Activate Form
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {dirty && (
+                <div className="p-3 rounded-xl border border-orange-200 dark:border-orange-900 bg-orange-50 dark:bg-orange-950/30 flex flex-wrap items-center justify-between gap-3 text-xs text-orange-900 dark:text-orange-200">
+                  <span>You have unsaved changes. Save before copying embed snippets if you changed the slug or fields.</span>
+                  {canWrite && (
+                    <button
+                      type="button"
+                      onClick={handleSaveForm}
+                      className="px-3 py-1.5 rounded-lg bg-orange-700 hover:bg-orange-800 text-white text-xs font-medium whitespace-nowrap"
+                    >
+                      Save Now
+                    </button>
+                  )}
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+                <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-xl p-5 space-y-3">
+                  <div className="flex items-start justify-between gap-3">
+                    <div>
+                      <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                        1. Embed Widget (&lt;script&gt;)
+                      </h3>
+                      <p className="mt-1 text-xs text-zinc-500">
+                        Paste into your website HTML, Shopify theme, WordPress, or Webflow embed block.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => copyText('script', scriptSnippet)}
+                      className="px-3 py-1.5 rounded-lg border border-zinc-300 dark:border-zinc-700 text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 hover:bg-zinc-50 dark:hover:bg-zinc-800"
+                    >
+                      {copiedId === 'script' ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                      <span>{copiedId === 'script' ? 'Copied' : 'Copy'}</span>
+                    </button>
+                  </div>
+                  <pre className="p-3.5 rounded-lg bg-zinc-950 text-zinc-100 text-[11px] font-mono overflow-x-auto leading-relaxed">
+                    <code>{scriptSnippet}</code>
+                  </pre>
+                </div>
+
+                <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-xl p-5 space-y-3">
+                  <div className="flex items-start justify-between gap-3">
+                    <div>
+                      <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                        2. Responsive &lt;iframe&gt; Embed
+                      </h3>
+                      <p className="mt-1 text-xs text-zinc-500">
+                        Isolated iframe with automatic <span className="font-mono">postMessage</span> height sizing.
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <select
+                        value={iframeHeight}
+                        onChange={(e) => setIframeHeight(e.target.value as '520' | '620' | '760')}
+                        aria-label="Iframe fallback height"
+                        className="px-2 py-1.5 text-xs font-mono rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950"
+                      >
+                        <option value="520">520px</option>
+                        <option value="620">620px</option>
+                        <option value="760">760px</option>
+                      </select>
+                      <button
+                        type="button"
+                        onClick={() => copyText('iframe', iframeSnippet)}
+                        className="px-3 py-1.5 rounded-lg border border-zinc-300 dark:border-zinc-700 text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap hover:bg-zinc-50 dark:hover:bg-zinc-800"
+                      >
+                        {copiedId === 'iframe' ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                        <span>{copiedId === 'iframe' ? 'Copied' : 'Copy'}</span>
+                      </button>
+                    </div>
+                  </div>
+                  <pre className="p-3.5 rounded-lg bg-zinc-950 text-zinc-100 text-[11px] font-mono overflow-x-auto leading-relaxed">
+                    <code>{iframeSnippet}</code>
+                  </pre>
+                </div>
+
+                <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-xl p-5 space-y-3">
+                  <div className="flex items-start justify-between gap-3">
+                    <div>
+                      <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                        3. Direct Shareable Form URL
+                      </h3>
+                      <p className="mt-1 text-xs text-zinc-500">
+                        Share via email campaigns, navigation links, or QR codes.
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => copyText('url', directUrl)}
+                        className="px-3 py-1.5 rounded-lg border border-zinc-300 dark:border-zinc-700 text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap hover:bg-zinc-50 dark:hover:bg-zinc-800"
+                      >
+                        {copiedId === 'url' ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                        <span>{copiedId === 'url' ? 'Copied' : 'Copy URL'}</span>
+                      </button>
+                      <a
+                        href={directUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="px-3 py-1.5 rounded-lg bg-zinc-900 dark:bg-orange-700 text-white text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5" />
+                        <span>Open</span>
+                      </a>
+                    </div>
+                  </div>
+                  <div className="px-3.5 py-2.5 rounded-lg bg-zinc-100 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 text-xs font-mono text-zinc-800 dark:text-zinc-200 break-all">
+                    {directUrl}
+                  </div>
+                </div>
+
+                <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-xl p-5 space-y-3">
+                  <div className="flex items-start justify-between gap-3">
+                    <div>
+                      <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                        4. Web App Headless JSON API
+                      </h3>
+                      <p className="mt-1 text-xs text-zinc-500">
+                        Submit directly from React, Next.js, or custom web apps with full CORS support.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => copyText('api', apiSnippet)}
+                      className="px-3 py-1.5 rounded-lg border border-zinc-300 dark:border-zinc-700 text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 hover:bg-zinc-50 dark:hover:bg-zinc-800"
+                    >
+                      {copiedId === 'api' ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                      <span>{copiedId === 'api' ? 'Copied' : 'Copy Fetch'}</span>
+                    </button>
+                  </div>
+                  <pre className="p-3.5 rounded-lg bg-zinc-950 text-zinc-100 text-[11px] font-mono overflow-x-auto leading-relaxed">
+                    <code>{apiSnippet}</code>
+                  </pre>
+                </div>
+              </div>
+            </div>
+          ) : editorTab === 'submissions' ? (
+            <div className="bg-white dark:bg-zinc-900 border-t border-zinc-200 dark:border-zinc-800">
+              {renderSubmissionsTable()}
+            </div>
+          ) : (
+            /* TWO-COLUMN HULK SPLIT: LEFT CONFIG CARD + RIGHT FORM PREVIEW CARD */
+            <div className="p-5 grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+              {/* LEFT PANEL */}
+              <div className="lg:col-span-5 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-xl p-5 shadow-2xs">
+                {editorTab === 'elements' && elementPanel === 'list' && (
+                  <div className="space-y-4">
+                    <div className="flex items-center justify-between gap-2">
+                      <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">Form elements</h3>
+                      <span className="text-xs text-zinc-500 tabular-nums">{draftFields.length} fields</span>
+                    </div>
+
+                    <div className="space-y-2.5">
+                      {draftFields.map((fld, idx) => (
+                        <div
+                          key={fld.id}
+                          draggable={canWrite}
+                          onDragStart={() => setDragIndex(idx)}
+                          onDragOver={(e) => e.preventDefault()}
+                          onDrop={() => {
+                            if (dragIndex !== null) reorderElements(dragIndex, idx);
+                            setDragIndex(null);
+                          }}
+                          onDragEnd={() => setDragIndex(null)}
+                          className={`group flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-lg border transition-colors ${
+                            dragIndex === idx
+                              ? 'border-orange-500 bg-orange-50/40 dark:bg-orange-950/20'
+                              : 'border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950/60 hover:border-zinc-300 dark:hover:border-zinc-700'
+                          }`}
+                        >
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <span
+                              title="Drag to reorder"
+                              className="text-zinc-400 hover:text-zinc-600 cursor-grab active:cursor-grabbing shrink-0"
+                            >
+                              <GripVertical className="w-4 h-4" />
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingFieldId(fld.id);
+                                setElementPanel('edit');
+                              }}
+                              className="text-left text-xs font-medium text-zinc-800 dark:text-zinc-200 truncate hover:text-zinc-950 dark:hover:text-white"
+                            >
+                              {fld.label}{' '}
+                              <span className="font-normal text-zinc-500">
+                                ({FIELD_TYPE_LABELS[fld.type] || fld.type})
+                              </span>
+                              {fld.required && <span className="text-red-600 ml-0.5">*</span>}
+                            </button>
+                          </div>
+
+                          {canWrite && (
+                            <div className="flex items-center gap-1 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingFieldId(fld.id);
+                                  setElementPanel('edit');
+                                }}
+                                title="Edit element"
+                                aria-label={`Edit ${fld.label}`}
+                                className="p-1.5 rounded-md text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                              >
+                                <Pencil className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => duplicateElement(idx)}
+                                title="Duplicate element"
+                                aria-label={`Duplicate ${fld.label}`}
+                                className="p-1.5 rounded-md text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                              >
+                                <CopyPlus className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => removeElement(fld.id)}
+                                title="Remove element"
+                                aria-label={`Remove ${fld.label}`}
+                                className="p-1.5 rounded-md text-red-600/80 hover:text-red-700 hover:bg-red-50 dark:hover:bg-red-950/40"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+
+                    {canWrite && (
+                      <button
+                        type="button"
+                        onClick={() => setElementPanel('catalog')}
+                        className="w-full py-2.5 px-4 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 hover:bg-zinc-50 dark:hover:bg-zinc-800 text-xs font-medium text-zinc-800 dark:text-zinc-200 inline-flex items-center justify-center gap-1.5 shadow-2xs"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        <span>Add element</span>
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                {editorTab === 'elements' && elementPanel === 'catalog' && (
+                  <div className="space-y-4">
+                    <div className="flex items-center justify-between gap-2 pb-3 border-b border-zinc-200 dark:border-zinc-800">
+                      <button
+                        type="button"
+                        onClick={() => setElementPanel('list')}
+                        className="inline-flex items-center gap-1.5 text-xs font-medium text-zinc-600 dark:text-zinc-300 hover:text-zinc-900 dark:hover:text-white"
+                      >
+                        <ArrowLeft className="w-3.5 h-3.5" />
+                        <span>Back to elements</span>
+                      </button>
+                      <span className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">Add element</span>
+                    </div>
+
+                    <div className="space-y-3">
+                      <div className="text-[11px] font-medium text-zinc-500">Contact &amp; CRM Elements</div>
+                      <div className="grid grid-cols-2 gap-2">
+                        {ELEMENT_CATALOG.filter((c) => c.group === 'contact').map((item) => (
+                          <button
+                            key={item.key}
+                            type="button"
+                            onClick={() => addCatalogElement(item)}
+                            className="px-3 py-2 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50/70 dark:bg-zinc-950/60 hover:border-zinc-400 dark:hover:border-zinc-600 text-left transition-colors"
+                          >
+                            <div className="text-xs font-medium text-zinc-900 dark:text-zinc-100">{item.label}</div>
+                            <div className="text-[11px] text-zinc-500">{FIELD_TYPE_LABELS[item.type]}</div>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="space-y-3 pt-2">
+                      <div className="text-[11px] font-medium text-zinc-500">Input Elements</div>
+                      <div className="grid grid-cols-2 gap-2">
+                        {ELEMENT_CATALOG.filter((c) => c.group === 'input').map((item) => (
+                          <button
+                            key={item.key}
+                            type="button"
+                            onClick={() => addCatalogElement(item)}
+                            className="px-3 py-2 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50/70 dark:bg-zinc-950/60 hover:border-zinc-400 dark:hover:border-zinc-600 text-left transition-colors"
+                          >
+                            <div className="text-xs font-medium text-zinc-900 dark:text-zinc-100 truncate">{item.label}</div>
+                            <div className="text-[11px] text-zinc-500">{FIELD_TYPE_LABELS[item.type]}</div>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {editorTab === 'elements' && elementPanel === 'edit' && editingField && (
+                  <div className="space-y-4">
+                    <div className="flex items-center justify-between gap-2 pb-3 border-b border-zinc-200 dark:border-zinc-800">
+                      <button
+                        type="button"
+                        onClick={() => setElementPanel('list')}
+                        className="inline-flex items-center gap-1.5 text-xs font-medium text-zinc-600 dark:text-zinc-300 hover:text-zinc-900 dark:hover:text-white"
+                      >
+                        <ArrowLeft className="w-3.5 h-3.5" />
+                        <span>Back to elements</span>
+                      </button>
+                      <span className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">Edit element</span>
+                    </div>
+
+                    <div className="space-y-3.5">
+                      <div>
+                        <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">Label</label>
+                        <input
+                          type="text"
+                          disabled={!canWrite}
+                          value={editingField.label}
+                          onChange={(e) => updateFieldById(editingField.id, { label: e.target.value })}
+                          className="w-full px-3 py-2 text-xs rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950"
+                        />
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-3">
+                        <div>
+                          <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">Element type</label>
+                          <select
+                            disabled={!canWrite}
+                            value={editingField.type}
+                            onChange={(e) => updateFieldById(editingField.id, { type: e.target.value as CrmFieldType })}
+                            className="w-full px-3 py-2 text-xs rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950"
+                          >
+                            {FIELD_TYPES.map((t) => (
+                              <option key={t.value} value={t.value}>
+                                {t.label}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+
+                        <div>
+                          <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">Width</label>
+                          <div className="grid grid-cols-2 p-1 rounded-lg bg-zinc-100 dark:bg-zinc-800">
+                            {(['full', 'half'] as const).map((w) => (
+                              <button
+                                key={w}
+                                type="button"
+                                disabled={!canWrite}
+                                onClick={() => updateFieldById(editingField.id, { width: w })}
+                                className={`py-1 text-xs font-medium rounded-md capitalize ${
+                                  (editingField.width || 'full') === w
+                                    ? 'bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100 shadow-2xs'
+                                    : 'text-zinc-600 dark:text-zinc-400'
+                                }`}
+                              >
+                                {w}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      </div>
+
+                      {editingField.type !== 'checkbox' && (
+                        <div>
+                          <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">Placeholder</label>
+                          <input
+                            type="text"
+                            disabled={!canWrite}
+                            value={editingField.placeholder}
+                            onChange={(e) => updateFieldById(editingField.id, { placeholder: e.target.value })}
+                            className="w-full px-3 py-2 text-xs rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950"
+                          />
+                        </div>
+                      )}
+
+                      {editingField.type === 'select' && (
+                        <div>
+                          <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">
+                            Dropdown options (comma-separated)
+                          </label>
+                          <input
+                            type="text"
+                            disabled={!canWrite}
+                            value={(editingField.options ?? []).join(', ')}
+                            onChange={(e) =>
+                              updateFieldById(editingField.id, {
+                                options: e.target.value
+                                  .split(',')
+                                  .map((o) => o.trim())
+                                  .filter(Boolean),
+                              })
+                            }
+                            className="w-full px-3 py-2 text-xs rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950"
+                          />
+                        </div>
+                      )}
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                        <div>
+                          <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">CRM Field Mapping</label>
+                          <select
+                            disabled={!canWrite}
+                            value={editingField.crmMapping || 'none'}
+                            onChange={(e) => updateFieldById(editingField.id, { crmMapping: e.target.value as CrmFieldMapping })}
+                            className="w-full px-3 py-2 text-xs rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950"
+                          >
+                            {CRM_MAPPINGS.map((m) => (
+                              <option key={m.value} value={m.value}>
+                                {m.label}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                        <div>
+                          <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">API Key</label>
+                          <input
+                            type="text"
+                            disabled={!canWrite}
+                            value={editingField.key}
+                            onChange={(e) => updateFieldById(editingField.id, { key: toSnakeKey(e.target.value) })}
+                            className="w-full px-3 py-2 text-xs font-mono rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="pt-1 flex items-center justify-between gap-3">
+                        <label className="inline-flex items-center gap-2 text-xs text-zinc-700 dark:text-zinc-300 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            disabled={!canWrite}
+                            checked={editingField.required}
+                            onChange={(e) => updateFieldById(editingField.id, { required: e.target.checked })}
+                            className="rounded border-zinc-300"
+                          />
+                          <span>Required field</span>
+                        </label>
+                        <button
+                          type="button"
+                          onClick={() => setElementPanel('list')}
+                          className="px-3.5 py-1.5 rounded-lg bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900 text-xs font-medium"
+                        >
+                          Done
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {editorTab === 'appearance' && (
+                  <div className="space-y-4">
+                    <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">Appearance</h3>
+
+                    <div>
+                      <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">Form Title / Headline</label>
+                      <input
+                        type="text"
+                        disabled={!canWrite}
+                        value={draftHeadline}
+                        onChange={(e) => {
+                          setDraftHeadline(e.target.value);
+                          setDirty(true);
+                        }}
+                        className="w-full px-3 py-2 text-xs rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">Description</label>
+                      <textarea
+                        rows={2}
+                        disabled={!canWrite}
+                        value={draftDescription}
+                        onChange={(e) => {
+                          setDraftDescription(e.target.value);
+                          setDirty(true);
+                        }}
+                        placeholder="Optional introductory copy above the form fields..."
+                        className="w-full px-3 py-2 text-xs rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">Submit button text</label>
+                      <input
+                        type="text"
+                        disabled={!canWrite}
+                        value={draftSubmitLabel}
+                        onChange={(e) => {
+                          setDraftSubmitLabel(e.target.value);
+                          setDirty(true);
+                        }}
+                        className="w-full px-3 py-2 text-xs rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1.5">Button &amp; focus accent</label>
+                      <div className="flex items-center gap-2 flex-wrap">
+                        {ACCENT_SWATCHES.map((hex) => (
+                          <button
+                            key={hex}
+                            type="button"
+                            disabled={!canWrite}
+                            onClick={() => {
+                              setDraftAccentColor(hex);
+                              setDirty(true);
+                            }}
+                            aria-label={`Select accent color ${hex}`}
+                            style={{ backgroundColor: hex }}
+                            className={`w-6 h-6 rounded-md border ${
+                              draftAccentColor.toLowerCase() === hex.toLowerCase()
+                                ? 'ring-2 ring-offset-2 ring-zinc-900 dark:ring-zinc-100 border-white'
+                                : 'border-zinc-300 dark:border-zinc-700'
+                            }`}
+                          />
+                        ))}
+                        <input
+                          type="text"
+                          disabled={!canWrite}
+                          value={draftAccentColor}
+                          onChange={(e) => {
+                            setDraftAccentColor(e.target.value);
+                            setDirty(true);
+                          }}
+                          className="w-24 px-2.5 py-1 text-xs font-mono rounded-md border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-3 pt-1">
+                      <div>
+                        <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1.5">Surface theme</label>
+                        <div className="grid grid-cols-3 p-1 rounded-lg bg-zinc-100 dark:bg-zinc-800">
+                          {(['light', 'dark', 'auto'] as const).map((t) => (
+                            <button
+                              key={t}
+                              type="button"
+                              disabled={!canWrite}
+                              onClick={() => {
+                                setDraftThemeMode(t);
+                                setDirty(true);
+                              }}
+                              className={`py-1 text-xs font-medium rounded-md capitalize ${
+                                draftThemeMode === t
+                                  ? 'bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100 shadow-2xs'
+                                  : 'text-zinc-600 dark:text-zinc-400'
+                              }`}
+                            >
+                              {t}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1.5">Corner style</label>
+                        <div className="grid grid-cols-3 p-1 rounded-lg bg-zinc-100 dark:bg-zinc-800">
+                          {(['sharp', 'rounded', 'soft'] as const).map((r) => (
+                            <button
+                              key={r}
+                              type="button"
+                              disabled={!canWrite}
+                              onClick={() => {
+                                setDraftBorderRadius(r);
+                                setDirty(true);
+                              }}
+                              className={`py-1 text-xs font-medium rounded-md capitalize ${
+                                draftBorderRadius === r
+                                  ? 'bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100 shadow-2xs'
+                                  : 'text-zinc-600 dark:text-zinc-400'
+                              }`}
+                            >
+                              {r}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {editorTab === 'settings' && (
+                  <div className="space-y-4">
+                    <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">Settings</h3>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">Internal form name</label>
+                        <input
+                          type="text"
+                          disabled={!canWrite}
+                          value={draftName}
+                          onChange={(e) => {
+                            setDraftName(e.target.value);
+                            setDirty(true);
+                          }}
+                          className="w-full px-3 py-2 text-xs rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">Embed URL slug</label>
+                        <input
+                          type="text"
+                          disabled={!canWrite}
+                          value={draftSlug}
+                          onChange={(e) => {
+                            setDraftSlug(toSlug(e.target.value));
+                            setDirty(true);
+                          }}
+                          className="w-full px-3 py-2 text-xs font-mono rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950"
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">After-submit message</label>
+                      <textarea
+                        rows={2}
+                        disabled={!canWrite}
+                        value={draftSuccessMessage}
+                        onChange={(e) => {
+                          setDraftSuccessMessage(e.target.value);
+                          setDirty(true);
+                        }}
+                        className="w-full px-3 py-2 text-xs rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950"
+                      />
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">Optional redirect URL</label>
+                        <input
+                          type="url"
+                          disabled={!canWrite}
+                          value={draftRedirectUrl}
+                          onChange={(e) => {
+                            setDraftRedirectUrl(e.target.value);
+                            setDirty(true);
+                          }}
+                          placeholder="https://yoursite.com/thank-you"
+                          className="w-full px-3 py-2 text-xs rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">Target CRM classification</label>
+                        <select
+                          disabled={!canWrite}
+                          value={draftPartyType}
+                          onChange={(e) => {
+                            setDraftPartyType(e.target.value as typeof draftPartyType);
+                            setDirty(true);
+                          }}
+                          className="w-full px-3 py-2 text-xs rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950"
+                        >
+                          <option value="prospect">Prospect</option>
+                          <option value="customer">Customer</option>
+                          <option value="supplier">Supplier</option>
+                          <option value="customer_supplier">Customer &amp; Supplier</option>
+                        </select>
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">
+                        Allowed embed origins <span className="font-normal text-zinc-500">(* or comma-separated domains)</span>
+                      </label>
+                      <input
+                        type="text"
+                        disabled={!canWrite}
+                        value={draftAllowedOrigins}
+                        onChange={(e) => {
+                          setDraftAllowedOrigins(e.target.value);
+                          setDirty(true);
+                        }}
+                        className="w-full px-3 py-2 text-xs font-mono rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950"
+                      />
+                    </div>
+
+                    <label className="inline-flex items-center gap-2 text-xs text-zinc-700 dark:text-zinc-300 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        disabled={!canWrite}
+                        checked={draftAutoCreate}
+                        onChange={(e) => {
+                          setDraftAutoCreate(e.target.checked);
+                          setDirty(true);
+                        }}
+                        className="rounded border-zinc-300"
+                      />
+                      <span>Automatically create Third Party &amp; Primary Contact in CRM on submit</span>
+                    </label>
+
+                    <div className="pt-4 border-t border-zinc-200 dark:border-zinc-800 flex flex-wrap items-center justify-between gap-2">
+                      {canWrite && (
+                        <button
+                          type="button"
+                          onClick={() => handleToggleStatus(selectedForm)}
+                          className="px-3 py-1.5 rounded-lg border border-zinc-300 dark:border-zinc-700 text-xs font-medium inline-flex items-center gap-1.5 hover:bg-zinc-50 dark:hover:bg-zinc-800"
+                        >
+                          {selectedForm.status === 'active' ? (
+                            <>
+                              <Pause className="w-3.5 h-3.5" />
+                              <span>Pause form</span>
+                            </>
+                          ) : (
+                            <>
+                              <Play className="w-3.5 h-3.5" />
+                              <span>Activate form</span>
+                            </>
+                          )}
+                        </button>
+                      )}
+                      {canDelete && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setDeleteTarget({
+                              endpoint: `/api/crm-forms/${selectedForm.id}`,
+                              label: `${selectedForm.ref} (${selectedForm.name})`,
+                              warning: 'Deleting this form also removes its captured web submissions.',
+                              kind: 'form',
+                            })
+                          }
+                          className="px-3 py-1.5 rounded-lg border border-red-200 dark:border-red-900 text-xs font-medium text-red-700 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 inline-flex items-center gap-1.5"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>Delete form</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* RIGHT PANEL: HULK-STYLE FORM PREVIEW */}
+              <div className="lg:col-span-7 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-xl p-5 shadow-2xs space-y-3">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">Form preview</h3>
+                    <p className="mt-0.5 text-xs text-zinc-500">
+                      {interactivePreview
+                        ? 'Interactive test mode — submit to verify confirmation feedback.'
+                        : 'Hover a field and click the pencil to edit it.'}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setInteractivePreview((v) => !v);
+                      setPreviewDone(false);
+                    }}
+                    className={`px-3 py-1.5 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors ${
+                      interactivePreview
+                        ? 'bg-zinc-900 text-white border-zinc-900 dark:bg-zinc-100 dark:text-zinc-900 dark:border-zinc-100'
+                        : 'border-zinc-200 dark:border-zinc-700 text-zinc-700 dark:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-zinc-800'
+                    }`}
+                  >
+                    <Eye className="w-3.5 h-3.5" />
+                    <span>{interactivePreview ? 'Exit preview' : 'Preview'}</span>
+                  </button>
+                </div>
+
+                <div className="border border-zinc-200 dark:border-zinc-800 rounded-lg p-5 sm:p-8 bg-zinc-50/40 dark:bg-zinc-950/40">
+                  {previewDone ? (
+                    <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-xl p-6 text-center space-y-3">
+                      <Check className="w-8 h-8 text-emerald-600 mx-auto" />
+                      <p className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">Preview Submitted</p>
+                      <p className="text-xs text-zinc-600 dark:text-zinc-400">
+                        {draftSuccessMessage || 'Thank you! Our team has received your inquiry.'}
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPreviewDone(false);
+                          setPreviewValues({});
+                        }}
+                        className="px-3.5 py-1.5 rounded-lg border border-zinc-300 dark:border-zinc-700 text-xs font-medium inline-flex items-center gap-1.5"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" />
+                        <span>Reset Preview</span>
+                      </button>
+                    </div>
+                  ) : (
+                    <CrmFormRenderer
+                      headline={draftHeadline}
+                      description={draftDescription}
+                      submitLabel={draftSubmitLabel}
+                      accentColor={draftAccentColor}
+                      themeMode={draftThemeMode}
+                      borderRadius={draftBorderRadius}
+                      fields={draftFields}
+                      values={previewValues}
+                      onChange={(k, v) => setPreviewValues((prev) => ({ ...prev, [k]: v }))}
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        setPreviewDone(true);
+                      }}
+                      previewOnly
+                      onEditField={
+                        canWrite && !interactivePreview
+                          ? (fieldId) => {
+                              setEditorTab('elements');
+                              setEditingFieldId(fieldId);
+                              setElementPanel('edit');
+                            }
+                          : undefined
+                      }
+                      activeEditFieldId={elementPanel === 'edit' ? editingFieldId : null}
+                    />
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+      ) : null}
 
       {/* Create New Web Form Modal */}
       <Modal
         open={createOpen}
         onClose={() => setCreateOpen(false)}
-        title="New Embeddable CRM Web Form"
-        subtitle="Create a lead capture form to embed on your website, landing pages, or web apps."
+        title="Create new form"
+        subtitle="Start from a minimal contact field or a pre-built CRM template."
       >
         <form onSubmit={handleCreateForm} className="space-y-4">
           <div>
-            <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">Form Name</label>
+            <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">Form name</label>
             <input
               type="text"
               required
               value={newName}
               onChange={(e) => setNewName(e.target.value)}
-              placeholder="e.g., Website Contact & Quote Form"
+              placeholder="e.g., Contact Us Form"
               className="w-full px-3 py-2 text-sm rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950"
             />
           </div>
           <div>
-            <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">Public Headline</label>
+            <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">Public heading</label>
             <input
               type="text"
               value={newHeadline}
               onChange={(e) => setNewHeadline(e.target.value)}
-              placeholder="e.g., Request a Project Quote"
+              placeholder="e.g., Form"
               className="w-full px-3 py-2 text-sm rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950"
             />
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
             <div>
-              <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">Starter Template</label>
+              <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">Starter template</label>
               <select
                 value={newPreset}
                 onChange={(e) => setNewPreset(e.target.value as typeof newPreset)}
                 className="w-full px-3 py-2 text-sm rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950"
               >
+                <option value="contact">Blank / Minimal Email Form</option>
                 <option value="quote">Contact &amp; Quote Request</option>
-                <option value="product">Product Pricing Inquiry</option>
                 <option value="partner">Partner / Reseller Application</option>
               </select>
             </div>
             <div>
-              <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">CRM Classification</label>
+              <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">CRM classification</label>
               <select
                 value={newPartyType}
                 onChange={(e) => setNewPartyType(e.target.value as typeof newPartyType)}
@@ -1689,9 +2120,9 @@ export function CrmFormBuilderTab({
             <button
               type="submit"
               disabled={creating}
-              className="px-4 py-2 rounded-lg bg-orange-700 hover:bg-orange-800 disabled:opacity-60 text-white text-xs font-medium"
+              className="px-4 py-2 rounded-lg bg-zinc-900 hover:bg-zinc-800 dark:bg-orange-700 dark:hover:bg-orange-800 disabled:opacity-60 text-white text-xs font-medium"
             >
-              {creating ? 'Creating...' : 'Create Web Form'}
+              {creating ? 'Creating...' : 'Create form'}
             </button>
           </div>
         </form>

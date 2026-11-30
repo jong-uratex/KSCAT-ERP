@@ -4,7 +4,19 @@ import { apiRequest, can } from '../lib/api';
 import { formatDateTime } from '../lib/format';
 import type { KbArticle, PermissionMap, SearchFocusHint, ThirdParty, TicketItem } from '../types/erp';
 import { ConfirmDeleteModal, Modal } from './Modal';
+import { FeatureGuide, ModuleHeader } from './FeatureGuide';
 import { StatusText } from './StatusText';
+
+const SUPPORT_TAB_GUIDES: Record<'tickets' | 'kb', { title: string; description: string }> = {
+  tickets: {
+    title: 'Support Tickets Queue',
+    description: 'Review incoming customer and internal issues, adjust priority and status, draft replies with AI assist, and resolve threads.',
+  },
+  kb: {
+    title: 'Knowledge Base Articles',
+    description: 'Publish and maintain searchable troubleshooting guides, SOPs, and customer-facing documentation.',
+  },
+};
 
 interface SupportViewProps {
   permissions: PermissionMap;
@@ -241,6 +253,11 @@ export function SupportView({ permissions, focusHint, onNotify }: SupportViewPro
 
   return (
     <div className="space-y-5">
+      <ModuleHeader
+        title="Helpdesk & Knowledge Base"
+        description="Manage customer support tickets, triage issue severity, and maintain self-service documentation."
+      />
+
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div className="inline-flex items-center gap-1 p-1 rounded-lg bg-zinc-200/70 dark:bg-zinc-800 self-start">
           <button
@@ -280,6 +297,11 @@ export function SupportView({ permissions, focusHint, onNotify }: SupportViewPro
           </button>
         )}
       </div>
+
+      <FeatureGuide
+        title={SUPPORT_TAB_GUIDES[tab].title}
+        description={SUPPORT_TAB_GUIDES[tab].description}
+      />
 
       {loading ? (
         <div className="p-8 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 text-center text-sm text-zinc-500">

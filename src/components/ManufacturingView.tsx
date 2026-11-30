@@ -10,6 +10,7 @@ import type {
   Warehouse,
   WorkstationItem,
 } from '../types/erp';
+import { FeatureGuide, ModuleHeader } from './FeatureGuide';
 import { ConfirmDeleteModal, Modal } from './Modal';
 import { StatusText } from './StatusText';
 
@@ -17,6 +18,27 @@ interface ManufacturingViewProps {
   permissions: PermissionMap;
   onNotify: (msg: string, type?: 'success' | 'error') => void;
 }
+
+const MANUFACTURING_TAB_GUIDES: Record<
+  'orders' | 'boms' | 'workstations',
+  { title: string; description: string }
+> = {
+  orders: {
+    title: 'Manufacturing Orders',
+    description:
+      'Schedule assembly runs from a Bill of Materials and click Produce Batch to deduct raw component inventory and add finished goods to stock.',
+  },
+  boms: {
+    title: 'Bills of Materials (BOM)',
+    description:
+      'Define component recipes, target output quantities, estimated assembly minutes, and assigned shop-floor workstations.',
+  },
+  workstations: {
+    title: 'Production Workstations',
+    description:
+      'Track assembly lines and fabrication stations with hourly operating cost rates, daily hour capacity, and operational status.',
+  },
+};
 
 export function ManufacturingView({ permissions, onNotify }: ManufacturingViewProps) {
   const [tab, setTab] = useState<'orders' | 'boms' | 'workstations'>('orders');
@@ -311,6 +333,10 @@ export function ManufacturingView({ permissions, onNotify }: ManufacturingViewPr
 
   return (
     <div className="space-y-5">
+      <ModuleHeader
+        title="Manufacturing & Bills of Materials"
+        description="Schedule shop-floor production batches, manage multi-component BOM recipes, and configure assembly workstations."
+      />
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div className="inline-flex items-center gap-1 p-1 rounded-lg bg-zinc-200/70 dark:bg-zinc-800 self-start">
           <button
@@ -384,6 +410,11 @@ export function ManufacturingView({ permissions, onNotify }: ManufacturingViewPr
           )}
         </div>
       </div>
+
+      <FeatureGuide
+        title={MANUFACTURING_TAB_GUIDES[tab].title}
+        description={MANUFACTURING_TAB_GUIDES[tab].description}
+      />
 
       <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 overflow-hidden">
         {loading ? (

@@ -18,6 +18,7 @@ import type {
   TaxCompliancePayload,
 } from '../../types/erp';
 import { Modal } from '../Modal';
+import { FeatureGuide } from '../FeatureGuide';
 import { StatusText } from '../StatusText';
 import { downloadCsvBlob, formatMoneyWithCode } from './financeHelpers';
 
@@ -26,6 +27,21 @@ interface FinanceTaxComplianceTabProps {
 }
 
 type ComplianceViewTab = 'documents' | 'rates' | 'timeline';
+
+const TAX_COMPLIANCE_TAB_GUIDES: Record<ComplianceViewTab, { title: string; description: string }> = {
+  documents: {
+    title: 'Taxable Document Schedule',
+    description: 'Audit every invoice, credit note, and open purchase order contributing to output VAT collected or input tax credits.',
+  },
+  rates: {
+    title: 'Summary by Statutory Tax Rate',
+    description: 'Compare taxable sales bases, input purchase bases, pending PO credits, and net payable liability grouped by tax rate.',
+  },
+  timeline: {
+    title: 'Monthly VAT Forecast & Timeline',
+    description: 'Track period-by-period output tax versus recognized and upcoming input VAT to anticipate cash settlements.',
+  },
+};
 
 function bucketDisplayLabel(bucket: TaxComplianceDocumentRow['vat_bucket']): {
   label: string;
@@ -428,6 +444,11 @@ export function FinanceTaxComplianceTab({ onNotify }: FinanceTaxComplianceTabPro
             </button>
           </div>
         </div>
+
+        <FeatureGuide
+          title={TAX_COMPLIANCE_TAB_GUIDES[viewTab].title}
+          description={TAX_COMPLIANCE_TAB_GUIDES[viewTab].description}
+        />
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2.5">
           <div className="relative lg:col-span-2">

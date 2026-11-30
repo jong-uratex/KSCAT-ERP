@@ -1868,6 +1868,7 @@ export interface CrmWebFormField {
   required: boolean;
   placeholder: string;
   options?: string[];
+  width?: 'full' | 'half';
   crmMapping?: CrmFieldMapping;
 }
 

@@ -15,6 +15,7 @@ import type {
   SearchFocusHint,
   ThirdParty,
 } from '../types/erp';
+import { FeatureGuide, ModuleHeader } from './FeatureGuide';
 import { ConfirmDeleteModal, Modal } from './Modal';
 import { StatusText } from './StatusText';
 import { CrmFormBuilderTab } from './crm/CrmFormBuilderTab';
@@ -31,6 +32,37 @@ const PARTY_LABELS: Record<string, string> = {
   prospect: 'Prospect',
   supplier: 'Supplier',
   customer_supplier: 'Customer & Supplier',
+};
+
+const CRM_TAB_GUIDES: Record<
+  'companies' | 'contacts' | 'members' | 'partnerships' | 'forms',
+  { title: string; description: string }
+> = {
+  companies: {
+    title: 'Third Parties Directory',
+    description:
+      'Create, filter, and inspect customer, prospect, and supplier records along with credit limits, payment terms, and linked quotes or invoices.',
+  },
+  contacts: {
+    title: 'Business Contacts',
+    description:
+      'Maintain individual points of contact tied to customer and supplier accounts, designate primary contacts, and export directories.',
+  },
+  members: {
+    title: 'Membership Registry',
+    description:
+      'Track individual, corporate, patron, and student memberships with annual subscription fees, renewal dates, and active statuses.',
+  },
+  partnerships: {
+    title: 'Channel & Strategic Partnerships',
+    description:
+      'Manage referral and partner tier agreements, commission percentages, effective dates, and partner company linkages.',
+  },
+  forms: {
+    title: 'Embeddable CRM Web Form Builder',
+    description:
+      'Build custom contact and quote intake forms, style their appearance, copy embed scripts or iframe snippets for any website, and sync submissions into CRM.',
+  },
 };
 
 function safeHttpHref(url?: string): string | null {
@@ -547,6 +579,10 @@ export function ThirdPartiesView({ permissions, enabledModules, focusHint, onNot
 
   return (
     <div className="space-y-5">
+      <ModuleHeader
+        title="Third Parties & CRM"
+        description="Manage customer, prospect, and supplier accounts, contacts, memberships, partner agreements, and embeddable website lead forms."
+      />
       {/* Toolbar */}
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div className="flex flex-wrap items-center gap-3">
@@ -704,6 +740,8 @@ export function ThirdPartiesView({ permissions, enabledModules, focusHint, onNot
           )}
         </div>
       </div>
+
+      <FeatureGuide title={CRM_TAB_GUIDES[tab].title} description={CRM_TAB_GUIDES[tab].description} />
 
       {/* Main Content */}
       <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 overflow-hidden">

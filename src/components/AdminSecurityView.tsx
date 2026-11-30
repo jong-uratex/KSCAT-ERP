@@ -28,8 +28,43 @@ import type {
   UserProfile,
 } from '../types/erp';
 import { ConfirmDeleteModal, Modal } from './Modal';
+import { FeatureGuide, ModuleHeader } from './FeatureGuide';
 import { StatusText } from './StatusText';
 import { SystemAuditLogView } from './SystemAuditLogView';
+
+const ADMIN_TAB_GUIDES: Record<
+  'users' | 'system' | 'roles' | 'policy' | 'modules' | 'integrations' | 'audit',
+  { title: string; description: string }
+> = {
+  users: {
+    title: 'Users & Role Assignments',
+    description: 'Create user accounts, assign RBAC roles, lock or unlock compromised accounts, and check MFA enrollment status.',
+  },
+  system: {
+    title: 'System & Company Settings',
+    description: 'Configure organization identity, default currency, localization format, and workspace-wide preferences.',
+  },
+  roles: {
+    title: 'RBAC Permissions Matrix',
+    description: 'Create custom roles and toggle granular read, write, validate, and delete permissions per ERP module.',
+  },
+  policy: {
+    title: 'Authentication & Security Policy',
+    description: 'Enforce password length/complexity, account lockout thresholds, session timeouts, and mandatory MFA rules.',
+  },
+  modules: {
+    title: 'Optional ERP Modules',
+    description: 'Enable or disable optional workspace capabilities cleanly without affecting underlying database records.',
+  },
+  integrations: {
+    title: 'Payment Gateways, Telephony & Social Connectors',
+    description: 'Configure online payment gateways, click-to-dial URI schemes, inbound email collection, and social links.',
+  },
+  audit: {
+    title: 'System Audit Logs',
+    description: 'Inspect a searchable, immutable trail of administrative changes, logins, security updates, and critical system actions.',
+  },
+};
 
 interface AdminSecurityViewProps {
   currentUser: UserProfile;
@@ -457,6 +492,11 @@ export function AdminSecurityView({
 
   return (
     <div className="space-y-5">
+      <ModuleHeader
+        title="Administration, Security & Audit Logs"
+        description="Manage workspace users, role-based access control, security policies, enabled modules, external integrations, and system audit trails."
+      />
+
       {/* Sub-navigation */}
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div className="inline-flex flex-wrap items-center p-1 rounded-lg bg-zinc-200/70 dark:bg-zinc-800">
@@ -575,6 +615,11 @@ export function AdminSecurityView({
           )}
         </div>
       </div>
+
+      <FeatureGuide
+        title={ADMIN_TAB_GUIDES[tab].title}
+        description={ADMIN_TAB_GUIDES[tab].description}
+      />
 
       {/* USERS TAB */}
       {tab === 'users' && canAdminRead && (
@@ -1349,9 +1394,14 @@ export function AdminSecurityView({
           </div>
 
           <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-6 space-y-4">
-            <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-              Click-to-Dial & Inbound Email Collector
-            </h3>
+            <div>
+              <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                Click-to-Dial &amp; Inbound Email Collector
+              </h3>
+              <p className="text-xs text-zinc-500 mt-0.5">
+                Set the link protocol used when clicking phone numbers and configure the target mailbox for ingested support emails.
+              </p>
+            </div>
             <div className="grid grid-cols-2 gap-3">
               <div>
                 <label className="block text-xs font-medium mb-1">Dial URI Scheme</label>
@@ -1397,9 +1447,14 @@ export function AdminSecurityView({
           </div>
 
           <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-6 space-y-4">
-            <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-              Organization Social Platforms
-            </h3>
+            <div>
+              <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                Organization Social Platforms
+              </h3>
+              <p className="text-xs text-zinc-500 mt-0.5">
+                Store official company social links referenced on outbound customer communications and public documents.
+              </p>
+            </div>
             <div className="space-y-2.5">
               <input
                 type="url"

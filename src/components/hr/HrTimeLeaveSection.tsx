@@ -11,7 +11,27 @@ import type {
   TimesheetItem,
 } from '../../types/erp';
 import { Modal } from '../Modal';
+import { FeatureGuide } from '../FeatureGuide';
 import { StatusText } from '../StatusText';
+
+const TIME_LEAVE_GUIDES: Record<'attendance' | 'shifts' | 'leave' | 'timesheets', { title: string; description: string }> = {
+  attendance: {
+    title: 'Clock-In, Attendance & Overtime',
+    description: 'Record quick daily clock-ins/outs, log remote or late statuses, and audit regular and overtime hours worked.',
+  },
+  shifts: {
+    title: 'Employee Shift Schedules',
+    description: 'Assign recurring work shift windows and effective schedules across departments and team members.',
+  },
+  leave: {
+    title: 'Paid Time Off & Leave Requests',
+    description: 'Submit annual, sick, or personal leave requests and approve or reject pending staff absences.',
+  },
+  timesheets: {
+    title: 'Project Timesheets',
+    description: 'Log employee hours against specific customer projects to feed job costing and billable utilization metrics.',
+  },
+};
 
 interface HrTimeLeaveSectionProps {
   employees: EmployeeItem[];
@@ -423,6 +443,11 @@ export function HrTimeLeaveSection({
           </div>
         )}
       </div>
+
+      <FeatureGuide
+        title={TIME_LEAVE_GUIDES[subTab].title}
+        description={TIME_LEAVE_GUIDES[subTab].description}
+      />
 
       {subTab === 'attendance' && (
         <div className="space-y-4">

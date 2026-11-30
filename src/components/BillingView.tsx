@@ -43,6 +43,7 @@ import type {
   ThirdParty,
 } from '../types/erp';
 import { ConfirmDeleteModal } from './Modal';
+import { FeatureGuide } from './FeatureGuide';
 import { FinanceAccountingSection } from './finance/FinanceAccountingSection';
 import { FinanceBankReconciliation } from './finance/FinanceBankReconciliation';
 import { FinanceBudgetsTab } from './finance/FinanceBudgetsTab';
@@ -87,6 +88,65 @@ type BillingTab =
   | 'tax_compliance'
   | 'tax_fx'
   | 'donations_loans';
+
+const BILLING_TAB_GUIDES: Record<BillingTab, { title: string; description: string }> = {
+  customer_invoices: {
+    title: 'Customer Invoices & Accounts Receivable',
+    description: 'Create, validate, and track customer invoices, credit notes, incoming payments, and overdue AR aging buckets.',
+  },
+  recurring_invoices: {
+    title: 'Recurring Invoices & Schedules',
+    description: 'Configure billing templates, frequencies, and auto-generation rules for repeat customer subscriptions and retainers.',
+  },
+  supplier_bills: {
+    title: 'Supplier Bills & Accounts Payable',
+    description: 'Log vendor bills, verify line taxes, schedule outgoing payments, and monitor AP aging balances.',
+  },
+  project_accounting: {
+    title: 'Project Accounting & Job Costing',
+    description: 'Compare project revenue against billable labor and supplier costs to track margins and budget burn per engagement.',
+  },
+  treasury: {
+    title: 'Treasury Accounts & SEPA Batches',
+    description: 'Monitor cash balances across bank accounts, record treasury transfers, and prepare SEPA payment batches.',
+  },
+  bank_reconciliation: {
+    title: 'Bank Reconciliation',
+    description: 'Match imported bank statement lines against open invoices, vendor bills, and posted treasury entries.',
+  },
+  general_ledger: {
+    title: 'General Ledger Report',
+    description: 'Inspect trial balance lines, posted journal entries, and account-level debit/credit movements with PDF export.',
+  },
+  accounting: {
+    title: 'GL, Financial Statements & Periods',
+    description: 'Manage your chart of accounts, view automated P&L and Balance Sheet statements, and lock closed fiscal periods.',
+  },
+  budgets: {
+    title: 'Department & Project Budgets',
+    description: 'Set approved budget caps across departments or projects and compare planned allocations against actual spend.',
+  },
+  expense_approvals: {
+    title: 'Expense Approvals Queue',
+    description: 'Review, approve, or reimburse employee expense claims before posting them into the general ledger.',
+  },
+  fixed_assets: {
+    title: 'Fixed Assets & Depreciation',
+    description: 'Track capitalized equipment, acquisition dates, useful life schedules, and cumulative depreciation entries.',
+  },
+  tax_compliance: {
+    title: 'Tax Compliance & Filings',
+    description: 'Generate VAT/sales tax summaries, verify configured tax codes, and track upcoming statutory filing deadlines.',
+  },
+  tax_fx: {
+    title: 'Tax, Multi-Currency FX & Margins',
+    description: 'Maintain tax rates, update currency exchange rates, and analyze net VAT collected versus deductible margins.',
+  },
+  donations_loans: {
+    title: 'Grants, Donations & Loans',
+    description: 'Track non-operating grants, charitable donations, and principal/repayment schedules for corporate loans.',
+  },
+};
 
 const EMPTY_AGING: AgingBucketSummary = {
   ar: { current: 0, days_1_30: 0, days_31_60: 0, days_61_plus: 0, total: 0 },
@@ -317,6 +377,11 @@ export function BillingView({ permissions, enabledModules, focusHint, onNotify }
           </button>
         ))}
       </div>
+
+      <FeatureGuide
+        title={BILLING_TAB_GUIDES[tab].title}
+        description={BILLING_TAB_GUIDES[tab].description}
+      />
 
       {loading ? (
         <div className="p-8 text-center text-sm text-zinc-500">Loading finance &amp; project accounting workspace...</div>
