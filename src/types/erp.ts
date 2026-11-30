@@ -1728,6 +1728,18 @@ export interface DashboardPayload {
     openProposalsCount: number;
     openProposalsValue: number;
     cashBalance: number;
+    activeProjectsCount: number;
+    plannedProjectsCount: number;
+    completedProjectsCount: number;
+    avgProjectProgress: number;
+    activeProjectsBudget: number;
+    pendingGuestRegistrations: number;
+    totalGuestRegistrations: number;
+    convertedGuestRegistrations: number;
+    activeGuestFormsCount: number;
+    monthlyRevenueCurrent: number;
+    monthlyRevenuePrevious: number;
+    revenueGrowthPct: number | null;
   };
   lowStock: Array<{ id: number; ref: string; name: string; min_stock: number; total_stock: number }>;
   openProposals: Array<{
@@ -1754,12 +1766,51 @@ export interface DashboardPayload {
     ref: string;
     title: string;
     progress: number;
+    budget_amount?: number;
     due_date: string;
     status: string;
     customer_name: string | null;
   }>;
+  projectProgressChart: Array<{
+    id: number;
+    ref: string;
+    title: string;
+    shortTitle: string;
+    progress: number;
+    budgetAmount: number;
+    dueDate: string;
+    status: string;
+    customerName: string;
+  }>;
+  guestPipelineByEvent: Array<{
+    eventId: number;
+    eventName: string;
+    shortName: string;
+    pending: number;
+    reviewed: number;
+    converted: number;
+    total: number;
+  }>;
+  pendingGuests: Array<{
+    id: number;
+    ref: string;
+    event_name: string;
+    company_name: string;
+    first_name: string;
+    last_name: string;
+    submitted_date: string;
+    contact_person: string;
+  }>;
   recentLogs: AuditLogEntry[];
   cashflowSeries: Array<{ month: string; inflow: number; outflow: number }>;
+  revenueTrends: Array<{
+    month: string;
+    label: string;
+    billedRevenue: number;
+    collectedInflow: number;
+    expensesOutflow: number;
+    netCashflow: number;
+  }>;
 }
 
 export interface GlobalSearchResult {
@@ -1783,3 +1834,90 @@ export interface SearchFocusHint {
   title: string;
   ts: number;
 }
+
+export type CrmFieldType =
+  | 'text'
+  | 'email'
+  | 'tel'
+  | 'textarea'
+  | 'select'
+  | 'checkbox'
+  | 'number'
+  | 'date'
+  | 'url';
+
+export type CrmFieldMapping =
+  | 'company_name'
+  | 'full_name'
+  | 'contact_first_name'
+  | 'contact_last_name'
+  | 'email'
+  | 'phone'
+  | 'job_title'
+  | 'city'
+  | 'country'
+  | 'website'
+  | 'notes'
+  | 'none';
+
+export interface CrmWebFormField {
+  id: string;
+  key: string;
+  label: string;
+  type: CrmFieldType;
+  required: boolean;
+  placeholder: string;
+  options?: string[];
+  crmMapping?: CrmFieldMapping;
+}
+
+export interface CrmWebForm {
+  id: number;
+  ref: string;
+  slug: string;
+  name: string;
+  headline: string;
+  description: string;
+  submit_label: string;
+  success_message: string;
+  redirect_url: string;
+  default_party_type: 'prospect' | 'customer' | 'supplier' | 'customer_supplier';
+  auto_create_crm: number;
+  accent_color: string;
+  theme_mode: 'light' | 'dark' | 'auto';
+  border_radius: 'sharp' | 'rounded' | 'soft';
+  allowed_origins: string;
+  fields_json: string;
+  status: 'active' | 'paused';
+  created_by: string;
+  created_at: string;
+  updated_at: string;
+  submission_count?: number;
+  converted_count?: number;
+}
+
+export interface CrmWebSubmission {
+  id: number;
+  ref: string;
+  form_id: number;
+  form_name?: string;
+  form_ref?: string;
+  company_name: string;
+  contact_name: string;
+  email: string;
+  phone: string;
+  job_title: string;
+  city: string;
+  country: string;
+  website: string;
+  notes: string;
+  responses_json: string;
+  source_origin: string;
+  lead_status: 'new' | 'reviewed' | 'converted' | 'archived';
+  third_party_id: number | null;
+  contact_id: number | null;
+  third_party_ref?: string | null;
+  third_party_name?: string | null;
+  created_at: string;
+}
+

@@ -11,7 +11,9 @@ export interface ApiRequest {
 
 export interface ApiResponse {
   status(code: number): ApiResponse;
+  setHeader(name: string, value: string): ApiResponse;
   json(payload: unknown): void;
+  text(body: string, contentType?: string): void;
 }
 
 export type NextFunction = () => void | Promise<void>;
@@ -153,15 +155,27 @@ export class WebRouter {
     let statusCode = 200;
     let sent = false;
     let responsePayload: unknown = undefined;
+    let rawTextBody: string | null = null;
+    const customHeaders: Record<string, string> = {};
 
     const res: ApiResponse = {
       status(code: number): ApiResponse {
         statusCode = code;
         return res;
       },
+      setHeader(name: string, value: string): ApiResponse {
+        customHeaders[name] = value;
+        return res;
+      },
       json(payload: unknown): void {
         sent = true;
+        rawTextBody = null;
         responsePayload = payload;
+      },
+      text(textBody: string, contentType = 'text/plain; charset=utf-8'): void {
+        sent = true;
+        rawTextBody = textBody;
+        customHeaders['Content-Type'] = contentType;
       },
     };
 
@@ -197,6 +211,17 @@ export class WebRouter {
           headers: {
             'Content-Type': 'application/json; charset=utf-8',
             'Cache-Control': 'no-store',
+            ...customHeaders,
+          },
+        });
+      }
+
+      if (rawTextBody !== null) {
+        return new Response(rawTextBody, {
+          status: statusCode,
+          headers: {
+            'Cache-Control': 'no-store',
+            ...customHeaders,
           },
         });
       }
@@ -206,6 +231,7 @@ export class WebRouter {
         headers: {
           'Content-Type': 'application/json; charset=utf-8',
           'Cache-Control': 'no-store',
+          ...customHeaders,
         },
       });
     } catch (err) {

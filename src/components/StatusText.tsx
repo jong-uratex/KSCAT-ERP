@@ -88,6 +88,9 @@ const STATUS_MAP: Record<string, { label: string; colorClass: string; Icon: type
   ignored: { label: 'Ignored', colorClass: 'text-zinc-500 dark:text-zinc-400', Icon: XCircle },
   on_track: { label: 'On Track', colorClass: 'text-emerald-700 dark:text-emerald-400', Icon: CheckCircle2 },
   over_budget: { label: 'Over Budget', colorClass: 'text-red-700 dark:text-red-400', Icon: AlertCircle },
+  new: { label: 'New Lead', colorClass: 'text-orange-700 dark:text-orange-400', Icon: Clock },
+  reviewed: { label: 'Reviewed', colorClass: 'text-amber-700 dark:text-amber-400', Icon: FileEdit },
+  converted: { label: 'Converted', colorClass: 'text-emerald-700 dark:text-emerald-400', Icon: CheckCircle2 },
 };
 
 export function StatusText({ status }: { status: string }) {

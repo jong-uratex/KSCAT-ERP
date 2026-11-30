@@ -1,7 +1,13 @@
 import crypto from 'node:crypto';
 import { runErpAiAssist } from './ai.ts';
 import type { AppEnv, DbClient } from './db_adapter.ts';
-import { DEFAULT_GUEST_FORM_FIELDS, getEnabledModulesMap, writeAuditLog, type AuditChangeDiff } from './db.ts';
+import {
+  DEFAULT_CRM_WEB_FORM_FIELDS,
+  DEFAULT_GUEST_FORM_FIELDS,
+  getEnabledModulesMap,
+  writeAuditLog,
+  type AuditChangeDiff,
+} from './db.ts';
 import { hasPermission, type PermissionAction, type PermissionMap, type PermissionModule } from './rbac.ts';
 import type { AuthenticatedRequest } from './routes.ts';
 import { createCurrencyService, round2 } from './services/currencyService.ts';
@@ -13017,6 +13023,964 @@ END:VEVENT`
     }
 
     res.json({ results });
+  });
+
+  // ========================
+  // CRM EMBEDDABLE WEB FORM BUILDER
+  // ========================
+  type CrmFormFieldDef = {
+    id: string;
+    key: string;
+    label: string;
+    type: 'text' | 'email' | 'tel' | 'textarea' | 'select' | 'checkbox' | 'number' | 'date' | 'url';
+    required: boolean;
+    placeholder: string;
+    options?: string[];
+    crmMapping?:
+      | 'company_name'
+      | 'full_name'
+      | 'contact_first_name'
+      | 'contact_last_name'
+      | 'email'
+      | 'phone'
+      | 'job_title'
+      | 'city'
+      | 'country'
+      | 'website'
+      | 'notes'
+      | 'none';
+  };
+
+  function slugifyCrmForm(raw: string): string {
+    return raw
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 60);
+  }
+
+  function sanitizeHexColor(val: unknown, fallback = '#C2410C'): string {
+    const raw = String(val ?? '').trim();
+    return /^#[0-9a-fA-F]{6}$/.test(raw) ? raw : fallback;
+  }
+
+  function normalizeCrmFormFields(raw: unknown): CrmFormFieldDef[] {
+    const allowedTypes = new Set(['text', 'email', 'tel', 'textarea', 'select', 'checkbox', 'number', 'date', 'url']);
+    const allowedMappings = new Set([
+      'company_name',
+      'full_name',
+      'contact_first_name',
+      'contact_last_name',
+      'email',
+      'phone',
+      'job_title',
+      'city',
+      'country',
+      'website',
+      'notes',
+      'none',
+    ]);
+    const list = Array.isArray(raw) ? raw : [];
+    const cleaned = list
+      .map((item, idx): CrmFormFieldDef | null => {
+        const obj = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>;
+        const label = String(obj.label ?? '').trim();
+        if (!label) return null;
+        const rawKey = String(obj.key ?? label)
+          .toLowerCase()
+          .replace(/[^a-z0-9_]+/g, '_')
+          .replace(/^_+|_+$/g, '');
+        const typeStr = String(obj.type ?? 'text');
+        const type = (allowedTypes.has(typeStr) ? typeStr : 'text') as CrmFormFieldDef['type'];
+        const mappingStr = String(obj.crmMapping ?? 'none');
+        const crmMapping = (allowedMappings.has(mappingStr) ? mappingStr : 'none') as NonNullable<CrmFormFieldDef['crmMapping']>;
+        const options = Array.isArray(obj.options)
+          ? obj.options.map((o) => String(o ?? '').trim()).filter(Boolean)
+          : typeof obj.options === 'string'
+            ? obj.options
+                .split(',')
+                .map((s) => s.trim())
+                .filter(Boolean)
+            : [];
+        return {
+          id: String(obj.id || `crm_fld_${idx + 1}`),
+          key: rawKey || `field_${idx + 1}`,
+          label,
+          type,
+          required: Boolean(obj.required),
+          placeholder: String(obj.placeholder ?? '').trim(),
+          ...(type === 'select' ? { options } : {}),
+          crmMapping,
+        };
+      })
+      .filter((x): x is CrmFormFieldDef => x !== null);
+    return cleaned.length > 0 ? cleaned : (DEFAULT_CRM_WEB_FORM_FIELDS as CrmFormFieldDef[]);
+  }
+
+  function extractCrmColumnsFromResponses(
+    fields: CrmFormFieldDef[],
+    responses: Record<string, string>
+  ): {
+    companyName: string;
+    contactName: string;
+    firstName: string;
+    lastName: string;
+    email: string;
+    phone: string;
+    jobTitle: string;
+    city: string;
+    country: string;
+    website: string;
+    notes: string;
+  } {
+    let companyName = '';
+    let fullName = '';
+    let firstName = '';
+    let lastName = '';
+    let email = '';
+    let phone = '';
+    let jobTitle = '';
+    let city = '';
+    let country = '';
+    let website = '';
+    const noteParts: string[] = [];
+
+    for (const fld of fields) {
+      const val = String(responses[fld.key] ?? '').trim();
+      if (!val) continue;
+      const map = fld.crmMapping || 'none';
+      if (map === 'company_name' && !companyName) companyName = val;
+      else if (map === 'full_name' && !fullName) fullName = val;
+      else if (map === 'contact_first_name' && !firstName) firstName = val;
+      else if (map === 'contact_last_name' && !lastName) lastName = val;
+      else if (map === 'email' && !email) email = val;
+      else if (map === 'phone' && !phone) phone = val;
+      else if (map === 'job_title' && !jobTitle) jobTitle = val;
+      else if (map === 'city' && !city) city = val;
+      else if (map === 'country' && !country) country = val;
+      else if (map === 'website' && !website) website = val;
+      else if (map === 'notes') noteParts.push(`${fld.label}: ${val}`);
+    }
+
+    // Fallback heuristics if a field wasn't explicitly mapped
+    if (!email) email = String(responses.email ?? '').trim();
+    if (!phone) phone = String(responses.phone ?? responses.contact_no ?? '').trim();
+    if (!companyName) companyName = String(responses.company_name ?? responses.company ?? '').trim();
+    if (!fullName && !firstName) {
+      fullName = String(responses.full_name ?? responses.name ?? '').trim();
+    }
+
+    if (!firstName && fullName) {
+      const parts = fullName.split(/\s+/).filter(Boolean);
+      firstName = parts[0] || '';
+      lastName = parts.slice(1).join(' ') || '-';
+    } else if (firstName && !fullName) {
+      fullName = [firstName, lastName].filter(Boolean).join(' ');
+    }
+
+    return {
+      companyName,
+      contactName: fullName,
+      firstName,
+      lastName,
+      email,
+      phone,
+      jobTitle,
+      city,
+      country,
+      website,
+      notes: noteParts.join(' · '),
+    };
+  }
+
+  async function syncCrmSubmissionToDirectory(params: {
+    form: { id: number; ref: string; name: string; default_party_type: string };
+    cols: ReturnType<typeof extractCrmColumnsFromResponses>;
+    submissionRef: string;
+    sourceOrigin: string;
+  }): Promise<{ partyId: number; partyRef: string; partyName: string; contactId: number | null }> {
+    const { form, cols, submissionRef, sourceOrigin } = params;
+    const partyTitle = cols.companyName || cols.contactName || cols.email || `Web Inquiry ${submissionRef}`;
+    const partyType = ['prospect', 'customer', 'supplier', 'customer_supplier'].includes(form.default_party_type)
+      ? form.default_party_type
+      : 'prospect';
+
+    let existingParty = cols.companyName
+      ? ((await db
+          .prepare(`SELECT id, ref, name FROM third_parties WHERE LOWER(name) = LOWER(?) LIMIT 1`)
+          .get(cols.companyName)) as { id: number; ref: string; name: string } | undefined)
+      : undefined;
+
+    if (!existingParty && cols.email) {
+      existingParty = (await db
+        .prepare(`SELECT id, ref, name FROM third_parties WHERE LOWER(email) = LOWER(?) LIMIT 1`)
+        .get(cols.email)) as { id: number; ref: string; name: string } | undefined;
+    }
+
+    let partyId: number;
+    let partyRef: string;
+    let partyName: string;
+
+    if (existingParty) {
+      partyId = existingParty.id;
+      partyRef = existingParty.ref;
+      partyName = existingParty.name;
+    } else {
+      const prefixMap: Record<string, string> = {
+        customer: 'CU',
+        prospect: 'PR',
+        supplier: 'SU',
+        customer_supplier: 'CS',
+      };
+      partyRef = await seqRef('third_parties', prefixMap[partyType] || 'PR');
+      const noteText = [
+        `Captured via embedded CRM form "${form.name}" (${submissionRef})`,
+        sourceOrigin ? `Source: ${sourceOrigin}` : '',
+        cols.notes,
+      ]
+        .filter(Boolean)
+        .join('. ');
+      const info = await db
+        .prepare(
+          `INSERT INTO third_parties (ref, name, party_type, email, phone, website, city, country, payment_terms, credit_limit, status, notes, social_json)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'Net 30', 25000, 'active', ?, '{}')`
+        )
+        .run(
+          partyRef,
+          partyTitle,
+          partyType,
+          cols.email,
+          cols.phone,
+          cols.website,
+          cols.city,
+          cols.country,
+          noteText
+        );
+      partyId = Number(info.lastInsertRowid);
+      partyName = partyTitle;
+    }
+
+    let contactId: number | null = null;
+    if (cols.firstName || cols.contactName || cols.email) {
+      const first = cols.firstName || cols.contactName || 'Web';
+      const last = cols.lastName || '-';
+      const existingContact = cols.email
+        ? ((await db
+            .prepare(`SELECT id FROM contacts WHERE third_party_id = ? AND LOWER(email) = LOWER(?) LIMIT 1`)
+            .get(partyId, cols.email)) as { id: number } | undefined)
+        : ((await db
+            .prepare(
+              `SELECT id FROM contacts WHERE third_party_id = ? AND LOWER(first_name) = LOWER(?) AND LOWER(last_name) = LOWER(?) LIMIT 1`
+            )
+            .get(partyId, first, last)) as { id: number } | undefined);
+      if (existingContact) {
+        contactId = existingContact.id;
+      } else {
+        const cInfo = await db
+          .prepare(
+            `INSERT INTO contacts (third_party_id, first_name, last_name, job_title, email, phone, is_primary)
+             VALUES (?, ?, ?, ?, ?, ?, 1)`
+          )
+          .run(partyId, first, last, cols.jobTitle, cols.email, cols.phone);
+        contactId = Number(cInfo.lastInsertRowid);
+      }
+    }
+
+    return { partyId, partyRef, partyName, contactId };
+  }
+
+  function isOriginAllowed(allowedOriginsRaw: string, reqOrigin: string): boolean {
+    const trimmed = String(allowedOriginsRaw ?? '*').trim();
+    if (!trimmed || trimmed === '*' || !reqOrigin) return true;
+    const list = trimmed
+      .split(',')
+      .map((s) => s.trim().replace(/\/+$/, '').toLowerCase())
+      .filter(Boolean);
+    if (list.includes('*')) return true;
+    const normalized = reqOrigin.replace(/\/+$/, '').toLowerCase();
+    return list.some((allowed) => normalized === allowed || normalized.startsWith(allowed));
+  }
+
+  router.get('/crm-forms', authenticate, requirePermission('crm', 'read'), async (_req, res) => {
+    const forms = await db
+      .prepare(
+        `SELECT f.*,
+                (SELECT COUNT(*) FROM crm_web_submissions s WHERE s.form_id = f.id) AS submission_count,
+                (SELECT COUNT(*) FROM crm_web_submissions s WHERE s.form_id = f.id AND s.lead_status = 'converted') AS converted_count
+         FROM crm_web_forms f
+         ORDER BY f.id DESC`
+      )
+      .all();
+    const submissions = await db
+      .prepare(
+        `SELECT s.*, f.name AS form_name, f.ref AS form_ref,
+                tp.ref AS third_party_ref, tp.name AS third_party_name
+         FROM crm_web_submissions s
+         JOIN crm_web_forms f ON f.id = s.form_id
+         LEFT JOIN third_parties tp ON tp.id = s.third_party_id
+         ORDER BY s.id DESC
+         LIMIT 250`
+      )
+      .all();
+    res.json({ forms, submissions });
+  });
+
+  router.post('/crm-forms', authenticate, requirePermission('crm', 'write'), async (req: AuthenticatedReq, res) => {
+    const {
+      name,
+      slug,
+      headline,
+      description = '',
+      submitLabel = 'Send Inquiry',
+      successMessage = 'Thank you! Our team has received your inquiry and will follow up shortly.',
+      redirectUrl = '',
+      defaultPartyType = 'prospect',
+      autoCreateCrm = true,
+      accentColor = '#C2410C',
+      themeMode = 'light',
+      borderRadius = 'rounded',
+      allowedOrigins = '*',
+      fields = DEFAULT_CRM_WEB_FORM_FIELDS,
+      status = 'active',
+    } = req.body ?? {};
+
+    const cleanName = String(name ?? '').trim();
+    if (!cleanName) {
+      res.status(400).json({ error: 'Form name is required.' });
+      return;
+    }
+    const cleanRedirect = String(redirectUrl ?? '').trim();
+    if (cleanRedirect && !isValidHttpUrl(cleanRedirect)) {
+      res.status(400).json({ error: 'Redirect URL must be a valid http(s) URL.' });
+      return;
+    }
+
+    const baseSlug = slugifyCrmForm(String(slug ?? '').trim() || cleanName) || `crm-form-${Date.now()}`;
+    let finalSlug = baseSlug;
+    let suffix = 2;
+    while (await db.prepare('SELECT id FROM crm_web_forms WHERE slug = ?').get(finalSlug)) {
+      finalSlug = `${baseSlug}-${suffix}`;
+      suffix += 1;
+    }
+
+    const partyType = ['prospect', 'customer', 'supplier', 'customer_supplier'].includes(String(defaultPartyType))
+      ? String(defaultPartyType)
+      : 'prospect';
+    const theme = ['light', 'dark', 'auto'].includes(String(themeMode)) ? String(themeMode) : 'light';
+    const radius = ['sharp', 'rounded', 'soft'].includes(String(borderRadius)) ? String(borderRadius) : 'rounded';
+    const cleanStatus = status === 'paused' ? 'paused' : 'active';
+    const normalizedFields = normalizeCrmFormFields(fields);
+    const ref = await seqRef('crm_web_forms', 'CFM');
+
+    const info = await db
+      .prepare(
+        `INSERT INTO crm_web_forms
+         (ref, slug, name, headline, description, submit_label, success_message, redirect_url,
+          default_party_type, auto_create_crm, accent_color, theme_mode, border_radius, allowed_origins, fields_json, status, created_by)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        ref,
+        finalSlug,
+        cleanName,
+        String(headline ?? cleanName).trim() || cleanName,
+        String(description ?? '').trim(),
+        String(submitLabel ?? 'Send Inquiry').trim() || 'Send Inquiry',
+        String(successMessage ?? '').trim() || 'Thank you! Your inquiry has been recorded.',
+        cleanRedirect,
+        partyType,
+        autoCreateCrm ? 1 : 0,
+        sanitizeHexColor(accentColor),
+        theme,
+        radius,
+        String(allowedOrigins ?? '*').trim() || '*',
+        JSON.stringify(normalizedFields),
+        cleanStatus,
+        req.authUser!.email
+      );
+
+    await writeAuditLog(db, {
+      userId: req.authUser!.id,
+      userEmail: req.authUser!.email,
+      action: 'CREATE_CRM_WEB_FORM',
+      module: 'crm',
+      entityRef: ref,
+      details: `Created embeddable CRM web form "${cleanName}" (/${finalSlug})`,
+      ipAddress: getClientIp(req),
+    });
+
+    const created = await db
+      .prepare(`SELECT *, 0 AS submission_count, 0 AS converted_count FROM crm_web_forms WHERE id = ?`)
+      .get(info.lastInsertRowid);
+    res.status(201).json(created);
+  });
+
+  router.put('/crm-forms/:id', authenticate, requirePermission('crm', 'write'), async (req: AuthenticatedReq, res) => {
+    const id = Number(req.params.id);
+    const existing = (await db.prepare('SELECT * FROM crm_web_forms WHERE id = ?').get(id)) as
+      | Record<string, unknown>
+      | undefined;
+    if (!existing) {
+      res.status(404).json({ error: 'CRM web form not found.' });
+      return;
+    }
+
+    const body = req.body ?? {};
+    const cleanName = body.name !== undefined ? String(body.name).trim() : String(existing.name);
+    if (!cleanName) {
+      res.status(400).json({ error: 'Form name is required.' });
+      return;
+    }
+    const cleanRedirect =
+      body.redirectUrl !== undefined ? String(body.redirectUrl).trim() : String(existing.redirect_url || '');
+    if (cleanRedirect && !isValidHttpUrl(cleanRedirect)) {
+      res.status(400).json({ error: 'Redirect URL must be a valid http(s) URL.' });
+      return;
+    }
+
+    let finalSlug = String(existing.slug);
+    if (body.slug !== undefined) {
+      const candidate = slugifyCrmForm(String(body.slug).trim());
+      if (candidate && candidate !== finalSlug) {
+        const collision = await db.prepare('SELECT id FROM crm_web_forms WHERE slug = ? AND id != ?').get(candidate, id);
+        if (collision) {
+          res.status(400).json({ error: `Slug "${candidate}" is already used by another form.` });
+          return;
+        }
+        finalSlug = candidate;
+      }
+    }
+
+    const partyType =
+      body.defaultPartyType && ['prospect', 'customer', 'supplier', 'customer_supplier'].includes(String(body.defaultPartyType))
+        ? String(body.defaultPartyType)
+        : String(existing.default_party_type);
+    const theme =
+      body.themeMode && ['light', 'dark', 'auto'].includes(String(body.themeMode))
+        ? String(body.themeMode)
+        : String(existing.theme_mode);
+    const radius =
+      body.borderRadius && ['sharp', 'rounded', 'soft'].includes(String(body.borderRadius))
+        ? String(body.borderRadius)
+        : String(existing.border_radius);
+    const status =
+      body.status === 'active' || body.status === 'paused' ? String(body.status) : String(existing.status);
+    const fieldsJson =
+      body.fields !== undefined
+        ? JSON.stringify(normalizeCrmFormFields(body.fields))
+        : String(existing.fields_json);
+
+    await db
+      .prepare(
+        `UPDATE crm_web_forms
+         SET slug = ?, name = ?, headline = ?, description = ?, submit_label = ?, success_message = ?, redirect_url = ?,
+             default_party_type = ?, auto_create_crm = ?, accent_color = ?, theme_mode = ?, border_radius = ?,
+             allowed_origins = ?, fields_json = ?, status = ?, updated_at = datetime('now')
+         WHERE id = ?`
+      )
+      .run(
+        finalSlug,
+        cleanName,
+        body.headline !== undefined ? String(body.headline).trim() || cleanName : String(existing.headline),
+        body.description !== undefined ? String(body.description).trim() : String(existing.description),
+        body.submitLabel !== undefined ? String(body.submitLabel).trim() || 'Send Inquiry' : String(existing.submit_label),
+        body.successMessage !== undefined
+          ? String(body.successMessage).trim() || 'Thank you! Your inquiry has been recorded.'
+          : String(existing.success_message),
+        cleanRedirect,
+        partyType,
+        body.autoCreateCrm !== undefined ? (body.autoCreateCrm ? 1 : 0) : Number(existing.auto_create_crm),
+        body.accentColor !== undefined ? sanitizeHexColor(body.accentColor) : String(existing.accent_color),
+        theme,
+        radius,
+        body.allowedOrigins !== undefined ? String(body.allowedOrigins).trim() || '*' : String(existing.allowed_origins),
+        fieldsJson,
+        status,
+        id
+      );
+
+    await writeAuditLog(db, {
+      userId: req.authUser!.id,
+      userEmail: req.authUser!.email,
+      action: 'UPDATE_CRM_WEB_FORM',
+      module: 'crm',
+      entityRef: String(existing.ref),
+      details: `Updated CRM web form "${cleanName}" (status: ${status})`,
+      ipAddress: getClientIp(req),
+    });
+
+    const updated = await db
+      .prepare(
+        `SELECT f.*,
+                (SELECT COUNT(*) FROM crm_web_submissions s WHERE s.form_id = f.id) AS submission_count,
+                (SELECT COUNT(*) FROM crm_web_submissions s WHERE s.form_id = f.id AND s.lead_status = 'converted') AS converted_count
+         FROM crm_web_forms f
+         WHERE f.id = ?`
+      )
+      .get(id);
+    res.json(updated);
+  });
+
+  router.delete('/crm-forms/:id', authenticate, requirePermission('crm', 'delete'), async (req: AuthenticatedReq, res) => {
+    const id = Number(req.params.id);
+    const existing = (await db.prepare('SELECT ref, name FROM crm_web_forms WHERE id = ?').get(id)) as
+      | { ref: string; name: string }
+      | undefined;
+    if (!existing) {
+      res.status(404).json({ error: 'CRM web form not found.' });
+      return;
+    }
+    await db.prepare('DELETE FROM crm_web_forms WHERE id = ?').run(id);
+    await writeAuditLog(db, {
+      userId: req.authUser!.id,
+      userEmail: req.authUser!.email,
+      action: 'DELETE_CRM_WEB_FORM',
+      module: 'crm',
+      entityRef: existing.ref,
+      details: `Deleted CRM web form ${existing.name}`,
+      ipAddress: getClientIp(req),
+      severity: 'warning',
+    });
+    res.json({ ok: true });
+  });
+
+  router.patch('/crm-form-submissions/:id', authenticate, requirePermission('crm', 'write'), async (req: AuthenticatedReq, res) => {
+    const id = Number(req.params.id);
+    const existing = (await db.prepare('SELECT id, ref, lead_status FROM crm_web_submissions WHERE id = ?').get(id)) as
+      | { id: number; ref: string; lead_status: string }
+      | undefined;
+    if (!existing) {
+      res.status(404).json({ error: 'Submission not found.' });
+      return;
+    }
+    const nextStatus = String(req.body?.leadStatus ?? '').trim();
+    if (!['new', 'reviewed', 'converted', 'archived'].includes(nextStatus)) {
+      res.status(400).json({ error: 'Invalid submission status.' });
+      return;
+    }
+    await db.prepare('UPDATE crm_web_submissions SET lead_status = ? WHERE id = ?').run(nextStatus, id);
+    await writeAuditLog(db, {
+      userId: req.authUser!.id,
+      userEmail: req.authUser!.email,
+      action: 'UPDATE_CRM_FORM_SUBMISSION',
+      module: 'crm',
+      entityRef: existing.ref,
+      details: `Updated web submission ${existing.ref} status from ${existing.lead_status} to ${nextStatus}`,
+      ipAddress: getClientIp(req),
+    });
+    const updated = await db
+      .prepare(
+        `SELECT s.*, f.name AS form_name, f.ref AS form_ref, tp.ref AS third_party_ref, tp.name AS third_party_name
+         FROM crm_web_submissions s
+         JOIN crm_web_forms f ON f.id = s.form_id
+         LEFT JOIN third_parties tp ON tp.id = s.third_party_id
+         WHERE s.id = ?`
+      )
+      .get(id);
+    res.json(updated);
+  });
+
+  router.post('/crm-form-submissions/:id/convert', authenticate, requirePermission('crm', 'write'), async (req: AuthenticatedReq, res) => {
+    const id = Number(req.params.id);
+    const sub = (await db
+      .prepare(
+        `SELECT s.*, f.ref AS form_ref, f.name AS form_name, f.default_party_type, f.fields_json
+         FROM crm_web_submissions s
+         JOIN crm_web_forms f ON f.id = s.form_id
+         WHERE s.id = ?`
+      )
+      .get(id)) as Record<string, unknown> | undefined;
+    if (!sub) {
+      res.status(404).json({ error: 'Submission not found.' });
+      return;
+    }
+
+    if (sub.third_party_id) {
+      const existingParty = await db
+        .prepare('SELECT id, ref, name FROM third_parties WHERE id = ?')
+        .get(sub.third_party_id);
+      if (existingParty) {
+        await db.prepare(`UPDATE crm_web_submissions SET lead_status = 'converted' WHERE id = ?`).run(id);
+        const refreshed = await db
+          .prepare(
+            `SELECT s.*, f.name AS form_name, f.ref AS form_ref, tp.ref AS third_party_ref, tp.name AS third_party_name
+             FROM crm_web_submissions s
+             JOIN crm_web_forms f ON f.id = s.form_id
+             LEFT JOIN third_parties tp ON tp.id = s.third_party_id
+             WHERE s.id = ?`
+          )
+          .get(id);
+        res.json({ ok: true, alreadyConverted: true, party: existingParty, submission: refreshed });
+        return;
+      }
+    }
+
+    const fields = normalizeCrmFormFields(JSON.parse(String(sub.fields_json || '[]')));
+    let responses: Record<string, string> = {};
+    try {
+      responses = JSON.parse(String(sub.responses_json || '{}'));
+    } catch {
+      responses = {};
+    }
+    const cols = extractCrmColumnsFromResponses(fields, responses);
+    if (!cols.companyName && sub.company_name) cols.companyName = String(sub.company_name);
+    if (!cols.contactName && sub.contact_name) cols.contactName = String(sub.contact_name);
+    if (!cols.email && sub.email) cols.email = String(sub.email);
+    if (!cols.phone && sub.phone) cols.phone = String(sub.phone);
+    if (!cols.jobTitle && sub.job_title) cols.jobTitle = String(sub.job_title);
+    if (!cols.notes && sub.notes) cols.notes = String(sub.notes);
+
+    const synced = await syncCrmSubmissionToDirectory({
+      form: {
+        id: Number(sub.form_id),
+        ref: String(sub.form_ref),
+        name: String(sub.form_name),
+        default_party_type: String(sub.default_party_type || 'prospect'),
+      },
+      cols,
+      submissionRef: String(sub.ref),
+      sourceOrigin: String(sub.source_origin || ''),
+    });
+
+    await db
+      .prepare(`UPDATE crm_web_submissions SET lead_status = 'converted', third_party_id = ?, contact_id = ? WHERE id = ?`)
+      .run(synced.partyId, synced.contactId, id);
+
+    await writeAuditLog(db, {
+      userId: req.authUser!.id,
+      userEmail: req.authUser!.email,
+      action: 'CONVERT_CRM_WEB_SUBMISSION',
+      module: 'crm',
+      entityRef: synced.partyRef,
+      details: `Converted web form lead ${String(sub.ref)} (${synced.partyName}) into CRM directory ${synced.partyRef}`,
+      ipAddress: getClientIp(req),
+    });
+
+    const refreshed = await db
+      .prepare(
+        `SELECT s.*, f.name AS form_name, f.ref AS form_ref, tp.ref AS third_party_ref, tp.name AS third_party_name
+         FROM crm_web_submissions s
+         JOIN crm_web_forms f ON f.id = s.form_id
+         LEFT JOIN third_parties tp ON tp.id = s.third_party_id
+         WHERE s.id = ?`
+      )
+      .get(id);
+    res.json({
+      ok: true,
+      party: { id: synced.partyId, ref: synced.partyRef, name: synced.partyName },
+      submission: refreshed,
+    });
+  });
+
+  router.delete('/crm-form-submissions/:id', authenticate, requirePermission('crm', 'delete'), async (req: AuthenticatedReq, res) => {
+    const id = Number(req.params.id);
+    const existing = (await db.prepare('SELECT ref, company_name, contact_name FROM crm_web_submissions WHERE id = ?').get(id)) as
+      | { ref: string; company_name: string; contact_name: string }
+      | undefined;
+    if (!existing) {
+      res.status(404).json({ error: 'Submission not found.' });
+      return;
+    }
+    await db.prepare('DELETE FROM crm_web_submissions WHERE id = ?').run(id);
+    await writeAuditLog(db, {
+      userId: req.authUser!.id,
+      userEmail: req.authUser!.email,
+      action: 'DELETE_CRM_FORM_SUBMISSION',
+      module: 'crm',
+      entityRef: existing.ref,
+      details: `Deleted CRM web submission ${existing.ref} (${existing.company_name || existing.contact_name})`,
+      ipAddress: getClientIp(req),
+      severity: 'warning',
+    });
+    res.json({ ok: true });
+  });
+
+  // Public Cross-Origin Embed Endpoints (no login required for website iframes, JS widgets & web apps)
+  router.get('/public/crm-forms/:slug', async (req, res) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    const slug = String(req.params.slug ?? '').trim().toLowerCase();
+    const form = await db
+      .prepare(
+        `SELECT id, ref, slug, name, headline, description, submit_label, success_message, redirect_url,
+                accent_color, theme_mode, border_radius, fields_json, status
+         FROM crm_web_forms
+         WHERE slug = ? AND status = 'active'`
+      )
+      .get(slug);
+    if (!form) {
+      res.status(404).json({ error: 'Active CRM form not found.' });
+      return;
+    }
+    res.json({ form });
+  });
+
+  router.post('/public/crm-forms/:slug/submit', async (req, res) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    const slug = String(req.params.slug ?? '').trim().toLowerCase();
+    const form = (await db
+      .prepare(
+        `SELECT id, ref, name, default_party_type, auto_create_crm, success_message, redirect_url, allowed_origins, fields_json, status
+         FROM crm_web_forms
+         WHERE slug = ? AND status = 'active'`
+      )
+      .get(slug)) as
+      | {
+          id: number;
+          ref: string;
+          name: string;
+          default_party_type: string;
+          auto_create_crm: number;
+          success_message: string;
+          redirect_url: string;
+          allowed_origins: string;
+          fields_json: string;
+          status: string;
+        }
+      | undefined;
+    if (!form) {
+      res.status(404).json({ error: 'This embedded CRM form is paused or unavailable.' });
+      return;
+    }
+
+    const reqOrigin = String(req.headers.origin || req.headers.referer || '').trim();
+    if (!isOriginAllowed(form.allowed_origins, reqOrigin)) {
+      res.status(403).json({ error: 'Submissions from this website origin are not permitted.' });
+      return;
+    }
+
+    const rawBody = (req.body ?? {}) as Record<string, unknown>;
+    const rawResponses =
+      rawBody.responses && typeof rawBody.responses === 'object'
+        ? (rawBody.responses as Record<string, unknown>)
+        : rawBody;
+    const fields = normalizeCrmFormFields(JSON.parse(form.fields_json || '[]'));
+    const respObj: Record<string, string> = {};
+    for (const fld of fields) {
+      const rawVal = rawResponses[fld.key];
+      const val = fld.type === 'checkbox' ? (rawVal === true || rawVal === 'true' || rawVal === 'yes' || rawVal === '1' ? 'Yes' : '') : String(rawVal ?? '').trim();
+      if (fld.required && !val) {
+        res.status(400).json({ error: `${fld.label} is required.` });
+        return;
+      }
+      if (fld.type === 'email' && val && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(val)) {
+        res.status(400).json({ error: `Please enter a valid email address for ${fld.label}.` });
+        return;
+      }
+      respObj[fld.key] = val;
+    }
+
+    const cols = extractCrmColumnsFromResponses(fields, respObj);
+    const ref = await seqRef('crm_web_submissions', 'WEB');
+    let sourceLabel = String(rawBody.sourceUrl ?? req.headers.origin ?? req.headers.referer ?? '').trim();
+    if (sourceLabel.length > 180) sourceLabel = sourceLabel.slice(0, 180);
+
+    let thirdPartyId: number | null = null;
+    let contactId: number | null = null;
+    let leadStatus: 'new' | 'converted' = 'new';
+
+    if (form.auto_create_crm === 1) {
+      const synced = await syncCrmSubmissionToDirectory({
+        form: {
+          id: form.id,
+          ref: form.ref,
+          name: form.name,
+          default_party_type: form.default_party_type,
+        },
+        cols,
+        submissionRef: ref,
+        sourceOrigin: sourceLabel,
+      });
+      thirdPartyId = synced.partyId;
+      contactId = synced.contactId;
+      leadStatus = 'converted';
+    }
+
+    await db
+      .prepare(
+        `INSERT INTO crm_web_submissions
+         (ref, form_id, company_name, contact_name, email, phone, job_title, city, country, website, notes, responses_json, source_origin, lead_status, third_party_id, contact_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        ref,
+        form.id,
+        cols.companyName,
+        cols.contactName,
+        cols.email,
+        cols.phone,
+        cols.jobTitle,
+        cols.city,
+        cols.country,
+        cols.website,
+        cols.notes,
+        JSON.stringify(respObj),
+        sourceLabel,
+        leadStatus,
+        thirdPartyId,
+        contactId
+      );
+
+    res.status(201).json({
+      ok: true,
+      ref,
+      message: form.success_message,
+      redirectUrl: form.redirect_url || null,
+      autoCreatedCrm: form.auto_create_crm === 1,
+    });
+  });
+
+  router.get('/public/crm-forms/:slug/embed.js', async (req, res) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    const slug = String(req.params.slug ?? '').trim().toLowerCase();
+    const form = (await db
+      .prepare(
+        `SELECT slug, headline, description, submit_label, success_message, redirect_url, accent_color, theme_mode, border_radius, fields_json, status
+         FROM crm_web_forms
+         WHERE slug = ? AND status = 'active'`
+      )
+      .get(slug)) as
+      | {
+          slug: string;
+          headline: string;
+          description: string;
+          submit_label: string;
+          success_message: string;
+          redirect_url: string;
+          accent_color: string;
+          theme_mode: string;
+          border_radius: string;
+          fields_json: string;
+          status: string;
+        }
+      | undefined;
+
+    if (!form) {
+      res.status(404).text('// KSCAT-ERP CRM Form is paused or not found.', 'application/javascript; charset=utf-8');
+      return;
+    }
+
+    const configJson = JSON.stringify({
+      slug: form.slug,
+      headline: form.headline,
+      description: form.description,
+      submitLabel: form.submit_label,
+      successMessage: form.success_message,
+      redirectUrl: form.redirect_url,
+      accentColor: sanitizeHexColor(form.accent_color),
+      themeMode: form.theme_mode,
+      borderRadius: form.border_radius,
+      fields: normalizeCrmFormFields(JSON.parse(form.fields_json || '[]')),
+    });
+
+    const widgetJs = `(function(){
+  var cfg = ${configJson};
+  var scriptEl = document.currentScript;
+  var origin = '';
+  try { origin = scriptEl && scriptEl.src ? new URL(scriptEl.src).origin : window.location.origin; } catch(e) { origin = window.location.origin; }
+  var targetId = (scriptEl && scriptEl.getAttribute('data-target')) || ('kscat-form-' + cfg.slug);
+  var host = document.getElementById(targetId);
+  if (!host) {
+    host = document.createElement('div');
+    host.id = targetId;
+    if (scriptEl && scriptEl.parentNode) scriptEl.parentNode.insertBefore(host, scriptEl);
+    else document.body.appendChild(host);
+  }
+  var root = host.attachShadow ? host.attachShadow({ mode: 'open' }) : host;
+  var dark = cfg.themeMode === 'dark' || (cfg.themeMode === 'auto' && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+  var radius = cfg.borderRadius === 'sharp' ? '4px' : cfg.borderRadius === 'soft' ? '14px' : '8px';
+  var cardRadius = cfg.borderRadius === 'sharp' ? '6px' : cfg.borderRadius === 'soft' ? '18px' : '12px';
+  var bg = dark ? '#18181b' : '#ffffff';
+  var fg = dark ? '#f4f4f5' : '#18181b';
+  var muted = dark ? '#a1a1aa' : '#52525b';
+  var border = dark ? '#27272a' : '#e4e4e7';
+  var inputBg = dark ? '#09090b' : '#ffffff';
+  var style = document.createElement('style');
+  style.textContent = ':host{display:block;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;}'
+    + '.kf-card{background:' + bg + ';color:' + fg + ';border:1px solid ' + border + ';border-radius:' + cardRadius + ';padding:24px;box-sizing:border-box;max-width:640px;}'
+    + '.kf-h{margin:0 0 6px;font-size:18px;font-weight:700;line-height:1.3;}'
+    + '.kf-p{margin:0 0 18px;font-size:13px;color:' + muted + ';line-height:1.5;}'
+    + '.kf-grid{display:grid;gap:14px;}'
+    + '.kf-lbl{display:block;font-size:12px;font-weight:600;margin-bottom:5px;}'
+    + '.kf-req{color:#dc2626;margin-left:2px;}'
+    + '.kf-in{width:100%;box-sizing:border-box;padding:9px 12px;font-size:13px;font-family:inherit;color:' + fg + ';background:' + inputBg + ';border:1px solid ' + border + ';border-radius:' + radius + ';outline:none;}'
+    + '.kf-in:focus{border-color:' + cfg.accentColor + ';box-shadow:0 0 0 2px ' + cfg.accentColor + '33;}'
+    + '.kf-chk{display:flex;align-items:center;gap:8px;font-size:13px;cursor:pointer;}'
+    + '.kf-btn{margin-top:6px;padding:10px 18px;font-size:13px;font-weight:600;color:#fff;background:' + cfg.accentColor + ';border:none;border-radius:' + radius + ';cursor:pointer;}'
+    + '.kf-btn:disabled{opacity:0.6;cursor:wait;}'
+    + '.kf-err{padding:10px 12px;border-radius:' + radius + ';background:#fef2f2;color:#b91c1c;border:1px solid #fecaca;font-size:12px;margin-bottom:12px;}'
+    + '.kf-ok{padding:18px;border-radius:' + radius + ';background:' + (dark ? '#052e16' : '#ecfdf5') + ';color:' + (dark ? '#86efac' : '#065f46') + ';border:1px solid ' + (dark ? '#166534' : '#a7f3d0') + ';font-size:13px;line-height:1.5;}';
+  root.innerHTML = '';
+  root.appendChild(style);
+  var card = document.createElement('div');
+  card.className = 'kf-card';
+  var h = document.createElement('h3'); h.className = 'kf-h'; h.textContent = cfg.headline; card.appendChild(h);
+  if (cfg.description) { var p = document.createElement('p'); p.className = 'kf-p'; p.textContent = cfg.description; card.appendChild(p); }
+  var errBox = document.createElement('div'); errBox.className = 'kf-err'; errBox.style.display = 'none'; card.appendChild(errBox);
+  var formEl = document.createElement('form'); formEl.className = 'kf-grid';
+  var controls = {};
+  cfg.fields.forEach(function(fld){
+    var wrap = document.createElement('div');
+    if (fld.type === 'checkbox') {
+      var chkLbl = document.createElement('label'); chkLbl.className = 'kf-chk';
+      var chk = document.createElement('input'); chk.type = 'checkbox'; chk.required = !!fld.required;
+      chkLbl.appendChild(chk);
+      var sp = document.createElement('span'); sp.textContent = fld.label + (fld.required ? ' *' : '');
+      chkLbl.appendChild(sp); wrap.appendChild(chkLbl);
+      controls[fld.key] = function(){ return chk.checked; };
+    } else {
+      var lbl = document.createElement('label'); lbl.className = 'kf-lbl'; lbl.textContent = fld.label;
+      if (fld.required) { var req = document.createElement('span'); req.className = 'kf-req'; req.textContent = '*'; lbl.appendChild(req); }
+      wrap.appendChild(lbl);
+      var input;
+      if (fld.type === 'textarea') {
+        input = document.createElement('textarea'); input.rows = 3;
+      } else if (fld.type === 'select') {
+        input = document.createElement('select');
+        var opt0 = document.createElement('option'); opt0.value = ''; opt0.textContent = fld.placeholder || 'Select...'; input.appendChild(opt0);
+        (fld.options || []).forEach(function(o){ var op = document.createElement('option'); op.value = o; op.textContent = o; input.appendChild(op); });
+      } else {
+        input = document.createElement('input'); input.type = fld.type || 'text';
+      }
+      input.className = 'kf-in';
+      if (fld.placeholder && fld.type !== 'select') input.placeholder = fld.placeholder;
+      if (fld.required) input.required = true;
+      wrap.appendChild(input);
+      controls[fld.key] = function(){ return input.value; };
+    }
+    formEl.appendChild(wrap);
+  });
+  var btn = document.createElement('button'); btn.type = 'submit'; btn.className = 'kf-btn'; btn.textContent = cfg.submitLabel || 'Send Inquiry';
+  formEl.appendChild(btn);
+  formEl.addEventListener('submit', function(ev){
+    ev.preventDefault();
+    errBox.style.display = 'none';
+    btn.disabled = true; btn.textContent = 'Submitting...';
+    var responses = {};
+    Object.keys(controls).forEach(function(k){ responses[k] = controls[k](); });
+    fetch(origin + '/api/public/crm-forms/' + encodeURIComponent(cfg.slug) + '/submit', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ responses: responses, sourceUrl: window.location.href })
+    }).then(function(r){ return r.json().then(function(d){ return { ok: r.ok, d: d }; }); })
+    .then(function(res){
+      if (!res.ok) throw new Error((res.d && res.d.error) || 'Submission failed.');
+      try { window.postMessage({ type: 'kscat-crm-form-submitted', slug: cfg.slug, ref: res.d.ref }, '*'); } catch(e){}
+      if (res.d.redirectUrl) { window.location.href = res.d.redirectUrl; return; }
+      formEl.style.display = 'none';
+      var okBox = document.createElement('div'); okBox.className = 'kf-ok';
+      okBox.textContent = (res.d.message || cfg.successMessage) + ' (Ref: ' + res.d.ref + ')';
+      card.appendChild(okBox);
+    }).catch(function(err){
+      errBox.textContent = err && err.message ? err.message : 'Unable to submit form.';
+      errBox.style.display = 'block';
+      btn.disabled = false; btn.textContent = cfg.submitLabel || 'Send Inquiry';
+    });
+  });
+  card.appendChild(formEl);
+  root.appendChild(card);
+})();`;
+
+    res.status(200).text(widgetJs, 'application/javascript; charset=utf-8');
   });
 
   return router;

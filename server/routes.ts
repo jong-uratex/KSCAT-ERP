@@ -1020,9 +1020,16 @@ export function createApiRouter(db: DbClient, env: AppEnv): WebRouter {
     const kpiInvoices = (await db
       .prepare(
         `SELECT
-           COALESCE(SUM(CASE WHEN invoice_type = 'customer' AND status != 'cancelled' THEN total_ttc ELSE 0 END), 0) AS total_billed,
-           COALESCE(SUM(CASE WHEN invoice_type = 'customer' AND status IN ('validated', 'partial') THEN total_ttc - amount_paid ELSE 0 END), 0) AS open_receivables,
-           COALESCE(SUM(CASE WHEN invoice_type = 'supplier' AND status IN ('validated', 'partial') THEN total_ttc - amount_paid ELSE 0 END), 0) AS open_payables
+           COALESCE(SUM(CASE WHEN invoice_type = 'customer' AND status != 'cancelled'
+             THEN (CASE WHEN COALESCE(invoice_kind, 'standard') = 'credit_note' THEN -ABS(total_ttc) ELSE total_ttc END)
+                  / (CASE WHEN exchange_rate IS NOT NULL AND exchange_rate > 0 THEN exchange_rate ELSE 1 END)
+             ELSE 0 END), 0) AS total_billed,
+           COALESCE(SUM(CASE WHEN invoice_type = 'customer' AND status IN ('validated', 'partial')
+             THEN (total_ttc - amount_paid) / (CASE WHEN exchange_rate IS NOT NULL AND exchange_rate > 0 THEN exchange_rate ELSE 1 END)
+             ELSE 0 END), 0) AS open_receivables,
+           COALESCE(SUM(CASE WHEN invoice_type = 'supplier' AND status IN ('validated', 'partial')
+             THEN (total_ttc - amount_paid) / (CASE WHEN exchange_rate IS NOT NULL AND exchange_rate > 0 THEN exchange_rate ELSE 1 END)
+             ELSE 0 END), 0) AS open_payables
          FROM invoices`
       )
       .get()) as { total_billed: number; open_receivables: number; open_payables: number };
@@ -1037,6 +1044,74 @@ export function createApiRouter(db: DbClient, env: AppEnv): WebRouter {
     const bankTotal = (await db
       .prepare("SELECT COALESCE(SUM(balance), 0) AS cash_balance FROM bank_accounts WHERE status = 'active'")
       .get()) as { cash_balance: number };
+
+    const projectSummary = (await db
+      .prepare(
+        `SELECT
+           COALESCE(SUM(CASE WHEN status IN ('active', 'on_hold') THEN 1 ELSE 0 END), 0) AS active_count,
+           COALESCE(SUM(CASE WHEN status = 'planned' THEN 1 ELSE 0 END), 0) AS planned_count,
+           COALESCE(SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END), 0) AS completed_count,
+           COALESCE(AVG(CASE WHEN status IN ('active', 'on_hold') THEN progress END), 0) AS avg_progress,
+           COALESCE(SUM(CASE WHEN status IN ('active', 'on_hold') THEN budget_amount ELSE 0 END), 0) AS active_budget
+         FROM projects`
+      )
+      .get()) as {
+      active_count: number;
+      planned_count: number;
+      completed_count: number;
+      avg_progress: number;
+      active_budget: number;
+    };
+
+    const guestSummary = (await db
+      .prepare(
+        `SELECT
+           COALESCE(SUM(CASE WHEN lead_status = 'new' THEN 1 ELSE 0 END), 0) AS pending_count,
+           COUNT(*) AS total_count,
+           COALESCE(SUM(CASE WHEN lead_status = 'converted_crm' THEN 1 ELSE 0 END), 0) AS converted_count
+         FROM event_guest_submissions`
+      )
+      .get()) as { pending_count: number; total_count: number; converted_count: number };
+
+    const formsCountRow = (await db
+      .prepare(`SELECT COUNT(*) AS cnt FROM event_guest_forms WHERE status = 'active'`)
+      .get()) as { cnt: number };
+
+    const guestPipelineByEvent = (await db
+      .prepare(
+        `SELECT
+           f.id AS eventId,
+           f.event_name AS eventName,
+           COALESCE(SUM(CASE WHEN s.lead_status = 'new' THEN 1 ELSE 0 END), 0) AS pending,
+           COALESCE(SUM(CASE WHEN s.lead_status IN ('contacted', 'qualified') THEN 1 ELSE 0 END), 0) AS reviewed,
+           COALESCE(SUM(CASE WHEN s.lead_status = 'converted_crm' THEN 1 ELSE 0 END), 0) AS converted,
+           COUNT(s.id) AS total
+         FROM event_guest_forms f
+         LEFT JOIN event_guest_submissions s ON s.form_id = f.id
+         WHERE f.status = 'active'
+         GROUP BY f.id, f.event_name
+         ORDER BY total DESC, f.id DESC
+         LIMIT 6`
+      )
+      .all()) as Array<{
+      eventId: number;
+      eventName: string;
+      pending: number;
+      reviewed: number;
+      converted: number;
+      total: number;
+    }>;
+
+    const pendingGuests = (await db
+      .prepare(
+        `SELECT s.id, s.ref, f.event_name, s.company_name, s.first_name, s.last_name, s.submitted_date, s.contact_person
+         FROM event_guest_submissions s
+         JOIN event_guest_forms f ON f.id = s.form_id
+         WHERE s.lead_status = 'new'
+         ORDER BY s.id DESC
+         LIMIT 5`
+      )
+      .all());
 
     const lowStock = (await db
       .prepare(
@@ -1073,13 +1148,22 @@ export function createApiRouter(db: DbClient, env: AppEnv): WebRouter {
 
     const activeProjects = (await db
       .prepare(
-        `SELECT pr.id, pr.ref, pr.title, pr.progress, pr.due_date, pr.status, tp.name AS customer_name
+        `SELECT pr.id, pr.ref, pr.title, pr.progress, pr.budget_amount, pr.due_date, pr.status, tp.name AS customer_name
          FROM projects pr
          LEFT JOIN third_parties tp ON tp.id = pr.third_party_id
          WHERE pr.status IN ('active', 'on_hold')
-         ORDER BY pr.due_date ASC LIMIT 5`
+         ORDER BY pr.due_date ASC LIMIT 6`
       )
-      .all());
+      .all()) as Array<{
+      id: number;
+      ref: string;
+      title: string;
+      progress: number;
+      budget_amount: number;
+      due_date: string;
+      status: string;
+      customer_name: string | null;
+    }>;
 
     const recentLogs = (await db
       .prepare(
@@ -1096,10 +1180,77 @@ export function createApiRouter(db: DbClient, env: AppEnv): WebRouter {
                 COALESCE(SUM(CASE WHEN direction = 'debit' THEN amount ELSE 0 END), 0) AS outflow
          FROM bank_transactions
          GROUP BY substr(tx_date, 1, 7)
-         ORDER BY month ASC
-         LIMIT 6`
+         ORDER BY month ASC`
       )
-      .all());
+      .all()) as Array<{ month: string; inflow: number; outflow: number }>;
+
+    const invoiceMonthly = (await db
+      .prepare(
+        `SELECT substr(issue_date, 1, 7) AS month,
+                COALESCE(SUM(CASE WHEN invoice_type = 'customer' AND status != 'cancelled'
+                  THEN (CASE WHEN COALESCE(invoice_kind, 'standard') = 'credit_note' THEN -ABS(total_ttc) ELSE total_ttc END)
+                       / (CASE WHEN exchange_rate IS NOT NULL AND exchange_rate > 0 THEN exchange_rate ELSE 1 END)
+                  ELSE 0 END), 0) AS billed_revenue,
+                COALESCE(SUM(CASE WHEN invoice_type = 'customer' AND status != 'cancelled'
+                  THEN amount_paid / (CASE WHEN exchange_rate IS NOT NULL AND exchange_rate > 0 THEN exchange_rate ELSE 1 END)
+                  ELSE 0 END), 0) AS paid_revenue,
+                COALESCE(SUM(CASE WHEN invoice_type = 'supplier' AND status != 'cancelled'
+                  THEN total_ttc / (CASE WHEN exchange_rate IS NOT NULL AND exchange_rate > 0 THEN exchange_rate ELSE 1 END)
+                  ELSE 0 END), 0) AS supplier_bills
+         FROM invoices
+         GROUP BY substr(issue_date, 1, 7)
+         ORDER BY month ASC`
+      )
+      .all()) as Array<{ month: string; billed_revenue: number; paid_revenue: number; supplier_bills: number }>;
+
+    // Build chronological 6-month window ending at the latest recorded month (or current month)
+    const monthSet = new Set<string>([
+      ...txMonthly.map((t) => t.month),
+      ...invoiceMonthly.map((i) => i.month),
+    ].filter((m) => /^\d{4}-\d{2}$/.test(m)));
+
+    const sortedMonths = Array.from(monthSet).sort();
+    const anchorYm = sortedMonths[sortedMonths.length - 1] || new Date().toISOString().slice(0, 7);
+    const [anchorYearStr, anchorMonthStr] = anchorYm.split('-');
+    const anchorDate = new Date(Date.UTC(Number(anchorYearStr), Number(anchorMonthStr) - 1, 1));
+    const sixMonthWindow: string[] = [];
+    for (let offset = 5; offset >= 0; offset -= 1) {
+      const d = new Date(Date.UTC(anchorDate.getUTCFullYear(), anchorDate.getUTCMonth() - offset, 1));
+      sixMonthWindow.push(`${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`);
+    }
+
+    const txByMonth = new Map(txMonthly.map((t) => [t.month, t]));
+    const invByMonth = new Map(invoiceMonthly.map((i) => [i.month, i]));
+    const MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+    const revenueTrends = sixMonthWindow.map((ym) => {
+      const [yStr, mStr] = ym.split('-');
+      const mIdx = Math.max(0, Math.min(11, Number(mStr) - 1));
+      const label = `${MONTH_NAMES[mIdx]} '${yStr.slice(2)}`;
+      const tx = txByMonth.get(ym);
+      const inv = invByMonth.get(ym);
+      const billedRevenue = round2(inv?.billed_revenue ?? 0);
+      const collectedInflow = round2(Math.max(tx?.inflow ?? 0, inv?.paid_revenue ?? 0));
+      const expensesOutflow = round2(Math.max(tx?.outflow ?? 0, inv?.supplier_bills ?? 0));
+      const netCashflow = round2((tx?.inflow ?? 0) - (tx?.outflow ?? 0));
+      return {
+        month: ym,
+        label,
+        billedRevenue,
+        collectedInflow,
+        expensesOutflow,
+        netCashflow,
+      };
+    });
+
+    const latestTrend = revenueTrends[revenueTrends.length - 1];
+    const prevTrend = revenueTrends[revenueTrends.length - 2];
+    const monthlyRevenueCurrent = latestTrend?.billedRevenue ?? 0;
+    const monthlyRevenuePrevious = prevTrend?.billedRevenue ?? 0;
+    const revenueGrowthPct =
+      monthlyRevenuePrevious > 0
+        ? Math.round(((monthlyRevenueCurrent - monthlyRevenuePrevious) / monthlyRevenuePrevious) * 1000) / 10
+        : null;
 
     res.json({
       kpis: {
@@ -1109,13 +1260,42 @@ export function createApiRouter(db: DbClient, env: AppEnv): WebRouter {
         openProposalsCount: proposalStats.count,
         openProposalsValue: proposalStats.total,
         cashBalance: bankTotal.cash_balance,
+        activeProjectsCount: Number(projectSummary.active_count ?? 0),
+        plannedProjectsCount: Number(projectSummary.planned_count ?? 0),
+        completedProjectsCount: Number(projectSummary.completed_count ?? 0),
+        avgProjectProgress: Math.round(Number(projectSummary.avg_progress ?? 0)),
+        activeProjectsBudget: round2(Number(projectSummary.active_budget ?? 0)),
+        pendingGuestRegistrations: Number(guestSummary.pending_count ?? 0),
+        totalGuestRegistrations: Number(guestSummary.total_count ?? 0),
+        convertedGuestRegistrations: Number(guestSummary.converted_count ?? 0),
+        activeGuestFormsCount: Number(formsCountRow.cnt ?? 0),
+        monthlyRevenueCurrent,
+        monthlyRevenuePrevious,
+        revenueGrowthPct,
       },
       lowStock,
       openProposals,
       pendingInvoices,
       activeProjects,
+      projectProgressChart: activeProjects.map((pr) => ({
+        id: pr.id,
+        ref: pr.ref,
+        title: pr.title,
+        shortTitle: pr.title.length > 22 ? `${pr.title.slice(0, 21)}…` : pr.title,
+        progress: pr.progress,
+        budgetAmount: pr.budget_amount,
+        dueDate: pr.due_date,
+        status: pr.status,
+        customerName: pr.customer_name || 'Internal Initiative',
+      })),
+      guestPipelineByEvent: guestPipelineByEvent.map((ev) => ({
+        ...ev,
+        shortName: ev.eventName.length > 18 ? `${ev.eventName.slice(0, 17)}…` : ev.eventName,
+      })),
+      pendingGuests,
       recentLogs,
-      cashflowSeries: txMonthly,
+      cashflowSeries: txMonthly.slice(-6),
+      revenueTrends,
     });
   });
 

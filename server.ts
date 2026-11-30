@@ -27,8 +27,16 @@ async function startServer() {
   app.use(express.json({ limit: '1mb' }));
 
   app.use('/api', (req, res, next) => {
+    const isPublicFormEndpoint =
+      req.path.startsWith('/public/crm-forms') || req.path.startsWith('/public/guest-forms');
     const origin = req.headers.origin?.replace(/\/+$/, '');
-    if (origin) {
+    if (isPublicFormEndpoint) {
+      res.setHeader('Access-Control-Allow-Origin', origin || '*');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-Requested-With');
+      res.setHeader('Access-Control-Max-Age', '86400');
+      res.setHeader('Vary', 'Origin');
+    } else if (origin) {
       res.setHeader('Vary', 'Origin');
       if (allowedOrigins.has(origin)) {
         res.setHeader('Access-Control-Allow-Origin', origin);

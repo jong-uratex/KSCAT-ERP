@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { BarChart3, Calendar, Clock, Download, FileSpreadsheet, FolderKanban, Pencil, Plus, TicketCheck, Trash2, Upload } from 'lucide-react';
+import { BarChart3, Calendar, CalendarDays, Clock, Download, FileSpreadsheet, FolderKanban, Pencil, Plus, TicketCheck, Trash2, Upload } from 'lucide-react';
 import { apiRequest, can } from '../lib/api';
 import { formatCurrency, formatDate } from '../lib/format';
 import type {
@@ -17,6 +17,7 @@ import type {
 import { ConfirmDeleteModal, Modal } from './Modal';
 import { StatusText } from './StatusText';
 import { EventGuestFormsTab } from './projects/EventGuestFormsTab';
+import { ProjectsCalendarTab } from './projects/ProjectsCalendarTab';
 
 interface ProjectsViewProps {
   permissions: PermissionMap;
@@ -27,7 +28,7 @@ interface ProjectsViewProps {
 
 export function ProjectsView({ permissions, enabledModules, focusHint, onNotify }: ProjectsViewProps) {
   const showCollab = enabledModules.collaboration !== false;
-  const [tab, setTab] = useState<'projects' | 'agenda' | 'events' | 'guest_forms' | 'surveys'>('projects');
+  const [tab, setTab] = useState<'projects' | 'calendar' | 'agenda' | 'events' | 'guest_forms' | 'surveys'>('projects');
   const [projects, setProjects] = useState<Project[]>([]);
   const [tasks, setTasks] = useState<ProjectTask[]>([]);
   const [thirdParties, setThirdParties] = useState<ThirdParty[]>([]);
@@ -98,8 +99,8 @@ export function ProjectsView({ permissions, enabledModules, focusHint, onNotify 
   const canDelete = can(permissions, 'projects', 'delete');
   const canLogTime = can(permissions, 'projects', 'log_time') || canWrite;
 
-  async function loadProjects() {
-    setLoading(true);
+  async function loadProjects(silent = false) {
+    if (!silent) setLoading(true);
     try {
       const [prRes, tpRes, colRes, gfRes] = await Promise.all([
         apiRequest<{ projects: Project[]; tasks: ProjectTask[] }>('/api/projects'),
@@ -124,7 +125,7 @@ export function ProjectsView({ permissions, enabledModules, focusHint, onNotify 
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Unable to load projects & collaboration.', 'error');
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }
 
@@ -267,11 +268,11 @@ export function ProjectsView({ permissions, enabledModules, focusHint, onNotify 
     }
   }
 
-  function openCreateAgenda() {
+  function openCreateAgenda(defaultDate?: string) {
     setEditingAgenda(null);
     setAgTitle('');
     setAgType('meeting');
-    setAgStart(new Date().toISOString().slice(0, 16));
+    setAgStart(defaultDate ? `${defaultDate}T09:00` : new Date().toISOString().slice(0, 16));
     setAgLocation('');
     setAgDesc('');
     setAgendaModal(true);
@@ -506,6 +507,18 @@ export function ProjectsView({ permissions, enabledModules, focusHint, onNotify 
             <FolderKanban className="w-3.5 h-3.5" />
             <span>Projects & Tasks ({projects.length})</span>
           </button>
+          <button
+            type="button"
+            onClick={() => setTab('calendar')}
+            className={`px-3 py-1.5 text-xs font-medium rounded-md inline-flex items-center gap-1.5 whitespace-nowrap ${
+              tab === 'calendar'
+                ? 'bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100 shadow-xs'
+                : 'text-zinc-600 dark:text-zinc-400'
+            }`}
+          >
+            <CalendarDays className="w-3.5 h-3.5" />
+            <span>Calendar</span>
+          </button>
           {showCollab && (
             <>
               <button
@@ -585,6 +598,28 @@ export function ProjectsView({ permissions, enabledModules, focusHint, onNotify 
               <span>New Project</span>
             </button>
           )}
+          {tab === 'calendar' && canWrite && (
+            <>
+              <button
+                type="button"
+                onClick={openCreateProject}
+                className="px-3 py-2 rounded-lg border border-zinc-300 dark:border-zinc-700 text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>New Project</span>
+              </button>
+              {showCollab && (
+                <button
+                  type="button"
+                  onClick={() => openCreateAgenda()}
+                  className="px-4 py-2 rounded-lg bg-orange-700 hover:bg-orange-800 text-white text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Add Event</span>
+                </button>
+              )}
+            </>
+          )}
           {tab === 'agenda' && (
             <>
               <button
@@ -615,7 +650,7 @@ export function ProjectsView({ permissions, enabledModules, focusHint, onNotify 
                   </button>
                   <button
                     type="button"
-                    onClick={openCreateAgenda}
+                    onClick={() => openCreateAgenda()}
                     className="px-4 py-2 rounded-lg bg-orange-700 hover:bg-orange-800 text-white text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap"
                   >
                     <Plus className="w-3.5 h-3.5" />
@@ -837,6 +872,21 @@ export function ProjectsView({ permissions, enabledModules, focusHint, onNotify 
             )}
           </div>
         </div>
+      ) : tab === 'calendar' ? (
+        <ProjectsCalendarTab
+          permissions={permissions}
+          projects={projects}
+          tasks={tasks}
+          agendaEvents={agendaEvents}
+          showAgendaEvents={showCollab}
+          onReload={() => loadProjects(true)}
+          onJumpToProject={(pid) => {
+            setSelectedProjectId(pid);
+            setTab('projects');
+          }}
+          onQuickAddAgendaOnDate={(dateStr) => openCreateAgenda(dateStr)}
+          onNotify={onNotify}
+        />
       ) : tab === 'agenda' ? (
         <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 overflow-hidden">
           <div className="overflow-x-auto">
@@ -1079,17 +1129,19 @@ export function ProjectsView({ permissions, enabledModules, focusHint, onNotify 
               />
             </div>
           </div>
-          {editingProj && (
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">Due Date</label>
-                <input
-                  type="date"
-                  value={pDue}
-                  onChange={(e) => setPDue(e.target.value)}
-                  className="w-full px-3 py-2 text-sm font-mono rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950"
-                />
-              </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">
+                Milestone Due Date
+              </label>
+              <input
+                type="date"
+                value={pDue}
+                onChange={(e) => setPDue(e.target.value)}
+                className="w-full px-3 py-2 text-sm font-mono rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950"
+              />
+            </div>
+            {editingProj && (
               <div>
                 <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">Status</label>
                 <select
@@ -1097,14 +1149,14 @@ export function ProjectsView({ permissions, enabledModules, focusHint, onNotify 
                   onChange={(e) => setPStatus(e.target.value as Project['status'])}
                   className="w-full px-3 py-2 text-sm rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950"
                 >
-                  <option value="planned">Planned</option>
+                  <option value="draft">Draft</option>
                   <option value="active">Active</option>
                   <option value="on_hold">On Hold</option>
                   <option value="completed">Completed</option>
                 </select>
               </div>
-            </div>
-          )}
+            )}
+          </div>
           <div>
             <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">Description</label>
             <textarea
@@ -1189,42 +1241,45 @@ export function ProjectsView({ permissions, enabledModules, focusHint, onNotify 
               />
             </div>
           </div>
-          {editingTask && (
-            <div className="grid grid-cols-3 gap-3">
-              <div>
-                <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">Status</label>
-                <select
-                  value={tStatus}
-                  onChange={(e) => setTStatus(e.target.value as ProjectTask['status'])}
-                  className="w-full px-3 py-2 text-sm rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950"
-                >
-                  <option value="todo">To Do</option>
-                  <option value="in_progress">In Progress</option>
-                  <option value="done">Done</option>
-                </select>
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">Progress %</label>
-                <input
-                  type="number"
-                  min={0}
-                  max={100}
-                  value={tProgress}
-                  onChange={(e) => setTProgress(e.target.value)}
-                  className="w-full px-3 py-2 text-sm font-mono rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">Due Date</label>
-                <input
-                  type="date"
-                  value={tDue}
-                  onChange={(e) => setTDue(e.target.value)}
-                  className="w-full px-3 py-2 text-sm font-mono rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950"
-                />
-              </div>
+          <div className={`grid gap-3 ${editingTask ? 'grid-cols-3' : 'grid-cols-1'}`}>
+            {editingTask && (
+              <>
+                <div>
+                  <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">Status</label>
+                  <select
+                    value={tStatus}
+                    onChange={(e) => setTStatus(e.target.value as ProjectTask['status'])}
+                    className="w-full px-3 py-2 text-sm rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950"
+                  >
+                    <option value="todo">To Do</option>
+                    <option value="in_progress">In Progress</option>
+                    <option value="review">Review</option>
+                    <option value="done">Done</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">Progress %</label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={100}
+                    value={tProgress}
+                    onChange={(e) => setTProgress(e.target.value)}
+                    className="w-full px-3 py-2 text-sm font-mono rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950"
+                  />
+                </div>
+              </>
+            )}
+            <div>
+              <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">Due Date</label>
+              <input
+                type="date"
+                value={tDue}
+                onChange={(e) => setTDue(e.target.value)}
+                className="w-full px-3 py-2 text-sm font-mono rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950"
+              />
             </div>
-          )}
+          </div>
           <div className="flex justify-end gap-2 pt-2">
             <button
               type="button"

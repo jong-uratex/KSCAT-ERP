@@ -848,6 +848,50 @@ export const SCHEMA_SQL = `
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
   );
 
+  CREATE TABLE IF NOT EXISTS crm_web_forms (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ref TEXT NOT NULL UNIQUE,
+    slug TEXT NOT NULL UNIQUE,
+    name TEXT NOT NULL,
+    headline TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    submit_label TEXT NOT NULL DEFAULT 'Send Inquiry',
+    success_message TEXT NOT NULL DEFAULT 'Thank you! Our team has received your inquiry and will follow up shortly.',
+    redirect_url TEXT NOT NULL DEFAULT '',
+    default_party_type TEXT NOT NULL DEFAULT 'prospect' CHECK (default_party_type IN ('prospect', 'customer', 'supplier', 'customer_supplier')),
+    auto_create_crm INTEGER NOT NULL DEFAULT 1,
+    accent_color TEXT NOT NULL DEFAULT '#C2410C',
+    theme_mode TEXT NOT NULL DEFAULT 'light' CHECK (theme_mode IN ('light', 'dark', 'auto')),
+    border_radius TEXT NOT NULL DEFAULT 'rounded' CHECK (border_radius IN ('sharp', 'rounded', 'soft')),
+    allowed_origins TEXT NOT NULL DEFAULT '*',
+    fields_json TEXT NOT NULL DEFAULT '[]',
+    status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'paused')),
+    created_by TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+
+  CREATE TABLE IF NOT EXISTS crm_web_submissions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ref TEXT NOT NULL UNIQUE,
+    form_id INTEGER NOT NULL REFERENCES crm_web_forms(id) ON DELETE CASCADE,
+    company_name TEXT NOT NULL DEFAULT '',
+    contact_name TEXT NOT NULL DEFAULT '',
+    email TEXT NOT NULL DEFAULT '',
+    phone TEXT NOT NULL DEFAULT '',
+    job_title TEXT NOT NULL DEFAULT '',
+    city TEXT NOT NULL DEFAULT '',
+    country TEXT NOT NULL DEFAULT '',
+    website TEXT NOT NULL DEFAULT '',
+    notes TEXT NOT NULL DEFAULT '',
+    responses_json TEXT NOT NULL DEFAULT '{}',
+    source_origin TEXT NOT NULL DEFAULT '',
+    lead_status TEXT NOT NULL DEFAULT 'new' CHECK (lead_status IN ('new', 'reviewed', 'converted', 'archived')),
+    third_party_id INTEGER REFERENCES third_parties(id) ON DELETE SET NULL,
+    contact_id INTEGER REFERENCES contacts(id) ON DELETE SET NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+
   CREATE TABLE IF NOT EXISTS employees (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     ref TEXT NOT NULL UNIQUE,
@@ -2837,6 +2881,7 @@ export async function seedSampleBusinessData(db: DbClient, actorEmail: string): 
   (await seedExtendedBusinessData(db, actorEmail));
   (await seedAdminAuditBaselineData(db, actorEmail));
   (await seedEventGuestFormsData(db, actorEmail));
+  (await seedCrmWebFormsData(db, actorEmail));
 }
 
 export const DEFAULT_GUEST_FORM_FIELDS = [
@@ -2971,6 +3016,165 @@ export async function seedEventGuestFormsData(db: DbClient, actorEmail: string):
       sampleSub2.interest_notes,
       JSON.stringify(sampleSub2),
       'kiosk-guest'
+    );
+}
+
+export const DEFAULT_CRM_WEB_FORM_FIELDS = [
+  {
+    id: 'crm_fld_company',
+    key: 'company_name',
+    label: 'Company / Organization',
+    type: 'text',
+    required: true,
+    placeholder: 'Acme Manufacturing Corp.',
+    crmMapping: 'company_name',
+  },
+  {
+    id: 'crm_fld_name',
+    key: 'full_name',
+    label: 'Full Name',
+    type: 'text',
+    required: true,
+    placeholder: 'Jane Doe',
+    crmMapping: 'full_name',
+  },
+  {
+    id: 'crm_fld_email',
+    key: 'email',
+    label: 'Work Email',
+    type: 'email',
+    required: true,
+    placeholder: 'jane@company.com',
+    crmMapping: 'email',
+  },
+  {
+    id: 'crm_fld_phone',
+    key: 'phone',
+    label: 'Phone Number',
+    type: 'tel',
+    required: false,
+    placeholder: '+63 9XX XXX XXXX',
+    crmMapping: 'phone',
+  },
+  {
+    id: 'crm_fld_title',
+    key: 'job_title',
+    label: 'Role / Job Title',
+    type: 'text',
+    required: false,
+    placeholder: 'Procurement Manager',
+    crmMapping: 'job_title',
+  },
+  {
+    id: 'crm_fld_interest',
+    key: 'inquiry_type',
+    label: 'Inquiry Topic',
+    type: 'select',
+    required: true,
+    placeholder: 'Select a topic...',
+    options: ['Product Quotation', 'Technical Consultation', 'Supplier Onboarding', 'Partnership Inquiry'],
+    crmMapping: 'notes',
+  },
+  {
+    id: 'crm_fld_notes',
+    key: 'message',
+    label: 'Project Requirements / Message',
+    type: 'textarea',
+    required: false,
+    placeholder: 'Tell us about your timeline, volume, or technical specifications...',
+    crmMapping: 'notes',
+  },
+];
+
+export async function seedCrmWebFormsData(db: DbClient, actorEmail: string): Promise<void> {
+  const existing = (await db.prepare('SELECT COUNT(*) as cnt FROM crm_web_forms').get()) as { cnt: number };
+  if (existing.cnt > 0) return;
+
+  const actor = actorEmail && actorEmail !== 'system-upgrade' ? actorEmail : 'admin@kscat-erp.example';
+  const res = await db
+    .prepare(
+      `INSERT INTO crm_web_forms
+       (ref, slug, name, headline, description, submit_label, success_message, redirect_url,
+        default_party_type, auto_create_crm, accent_color, theme_mode, border_radius, allowed_origins, fields_json, status, created_by)
+       VALUES (?, ?, ?, ?, ?, ?, ?, '', 'prospect', 1, '#C2410C', 'light', 'rounded', '*', ?, 'active', ?)`
+    )
+    .run(
+      'CFM2611-0001',
+      'website-quote-request',
+      'Website Contact & Quote Request',
+      'Request a Commercial Quote',
+      'Share your contact details and project requirements. Our engineering and sales team responds within one business day.',
+      'Submit Inquiry',
+      'Thank you! Your inquiry has been synced with our CRM team and a representative will reach out shortly.',
+      JSON.stringify(DEFAULT_CRM_WEB_FORM_FIELDS),
+      actor
+    );
+  const formId = Number(res.lastInsertRowid);
+
+  const prospect = (await db
+    .prepare(`SELECT id FROM third_parties WHERE party_type = 'prospect' ORDER BY id ASC LIMIT 1`)
+    .get()) as { id: number } | undefined;
+
+  await db
+    .prepare(
+      `INSERT INTO crm_web_submissions
+       (ref, form_id, company_name, contact_name, email, phone, job_title, city, country, website, notes, responses_json, source_origin, lead_status, third_party_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+    .run(
+      'WEB2611-0001',
+      formId,
+      'Visayas Cold Chain Logistics Inc.',
+      'Ramon Alcantara',
+      'r.alcantara@visayascoldchain.ph',
+      '+63 917 812 4409',
+      'Operations Director',
+      'Cebu City',
+      'Philippines',
+      'https://visayascoldchain.ph',
+      'Product Quotation — Stainless chilled-water buffer tanks and PLC temperature monitoring.',
+      JSON.stringify({
+        company_name: 'Visayas Cold Chain Logistics Inc.',
+        full_name: 'Ramon Alcantara',
+        email: 'r.alcantara@visayascoldchain.ph',
+        phone: '+63 917 812 4409',
+        job_title: 'Operations Director',
+        inquiry_type: 'Product Quotation',
+        message: 'Stainless chilled-water buffer tanks and PLC temperature monitoring for Cebu hub.',
+      }),
+      'https://www.kscat.com/contact',
+      prospect ? 'converted' : 'new',
+      prospect?.id ?? null
+    );
+
+  await db
+    .prepare(
+      `INSERT INTO crm_web_submissions
+       (ref, form_id, company_name, contact_name, email, phone, job_title, city, country, website, notes, responses_json, source_origin, lead_status)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'new')`
+    )
+    .run(
+      'WEB2611-0002',
+      formId,
+      'Bayanihan Agro-Industrial Co.',
+      'Therese Mendoza',
+      'tmendoza@bayanihanagro.com',
+      '+63 922 610 9931',
+      'Plant Procurement Lead',
+      'Davao City',
+      'Philippines',
+      '',
+      'Technical Consultation — Looking for sanitary piping layout review and Donaldson filter cartridges.',
+      JSON.stringify({
+        company_name: 'Bayanihan Agro-Industrial Co.',
+        full_name: 'Therese Mendoza',
+        email: 'tmendoza@bayanihanagro.com',
+        phone: '+63 922 610 9931',
+        job_title: 'Plant Procurement Lead',
+        inquiry_type: 'Technical Consultation',
+        message: 'Looking for sanitary piping layout review and Donaldson filter cartridges.',
+      }),
+      'https://portal.partner-site.com/rfq',
     );
 }
 
@@ -3180,6 +3384,8 @@ export async function initDatabase(db: DbClient): Promise<void> {
       await db.prepare('SELECT changes_json FROM audit_logs LIMIT 1').get();
       await db.prepare('SELECT id FROM event_guest_forms LIMIT 1').get();
       await db.prepare('SELECT id FROM event_guest_submissions LIMIT 1').get();
+      await db.prepare('SELECT id FROM crm_web_forms LIMIT 1').get();
+      await db.prepare('SELECT id FROM crm_web_submissions LIMIT 1').get();
       if (row) {
         d1IsolateSchemaReady = true;
         initializedDbs.add(db);
@@ -3324,6 +3530,7 @@ export async function initDatabase(db: DbClient): Promise<void> {
     await seedExpenseWorkflowData(db, 'system-upgrade');
     await seedAdminAuditBaselineData(db, 'system-upgrade');
     await seedEventGuestFormsData(db, 'system-upgrade');
+    await seedCrmWebFormsData(db, 'system-upgrade');
   }
 
   if (db.dialect === 'd1') {

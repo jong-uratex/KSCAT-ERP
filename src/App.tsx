@@ -65,6 +65,9 @@ const WorkspaceToolsView = lazy(() =>
 const GuestFormKioskPage = lazy(() =>
   import('./components/projects/GuestFormKioskPage').then((m) => ({ default: m.GuestFormKioskPage }))
 );
+const CrmEmbedFormPage = lazy(() =>
+  import('./components/crm/CrmEmbedFormPage').then((m) => ({ default: m.CrmEmbedFormPage }))
+);
 import { setDefaultCurrency } from './lib/format';
 import { setPdfCompanyContext } from './lib/pdfExport';
 import type {
@@ -289,6 +292,22 @@ export default function App() {
     return (
       <Suspense fallback={<div className="min-h-screen bg-zinc-100 flex items-center justify-center text-sm text-zinc-600">Loading event guest form...</div>}>
         <GuestFormKioskPage slug={guestFormSlug} />
+      </Suspense>
+    );
+  }
+
+  const crmFormSlug =
+    typeof window !== 'undefined'
+      ? (
+          new URLSearchParams(window.location.search).get('crm-form') ||
+          new URLSearchParams(window.location.search).get('crm-embed')
+        )?.trim()
+      : null;
+
+  if (crmFormSlug) {
+    return (
+      <Suspense fallback={<div className="min-h-screen bg-transparent flex items-center justify-center p-4 text-xs text-zinc-500">Loading inquiry form...</div>}>
+        <CrmEmbedFormPage slug={crmFormSlug} />
       </Suspense>
     );
   }

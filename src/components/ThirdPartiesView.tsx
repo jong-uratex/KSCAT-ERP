@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { Award, Building2, FileDown, Handshake, Pencil, PhoneCall, Plus, RefreshCw, Search, Trash2, UserPlus, Users } from 'lucide-react';
+import { Award, Building2, Code2, FileDown, Handshake, Pencil, PhoneCall, Plus, RefreshCw, Search, Trash2, UserPlus, Users } from 'lucide-react';
 import { apiRequest, can } from '../lib/api';
 import { formatCurrency, formatDate } from '../lib/format';
 import { exportTableToPdf } from '../lib/pdfExport';
@@ -17,6 +17,7 @@ import type {
 } from '../types/erp';
 import { ConfirmDeleteModal, Modal } from './Modal';
 import { StatusText } from './StatusText';
+import { CrmFormBuilderTab } from './crm/CrmFormBuilderTab';
 
 interface ThirdPartiesViewProps {
   permissions: PermissionMap;
@@ -46,13 +47,14 @@ export function ThirdPartiesView({ permissions, enabledModules, focusHint, onNot
   const showMembers = enabledModules.members !== false;
   const showPartnerships = enabledModules.partnerships !== false;
 
-  const [tab, setTab] = useState<'companies' | 'contacts' | 'members' | 'partnerships'>('companies');
+  const [tab, setTab] = useState<'companies' | 'contacts' | 'members' | 'partnerships' | 'forms'>('companies');
   const [filterType, setFilterType] = useState<'all' | 'customer' | 'prospect' | 'supplier'>('all');
   const [search, setSearch] = useState('');
   const [thirdParties, setThirdParties] = useState<ThirdParty[]>([]);
   const [contacts, setContacts] = useState<ContactPerson[]>([]);
   const [members, setMembers] = useState<MemberItem[]>([]);
   const [partnerships, setPartnerships] = useState<PartnershipItem[]>([]);
+  const [webFormsCount, setWebFormsCount] = useState(0);
   const [loading, setLoading] = useState(true);
 
   const [createOpen, setCreateOpen] = useState(false);
@@ -123,17 +125,19 @@ export function ThirdPartiesView({ permissions, enabledModules, focusHint, onNot
   const canWrite = can(permissions, 'crm', 'write');
   const canDelete = can(permissions, 'crm', 'delete');
 
-  async function loadData() {
-    setLoading(true);
+  async function loadData(silent = false) {
+    if (!silent) setLoading(true);
     try {
-      const [tpRes, memRes] = await Promise.all([
+      const [tpRes, memRes, crmFormsRes] = await Promise.all([
         apiRequest<{ thirdParties: ThirdParty[]; contacts: ContactPerson[] }>('/api/third-parties'),
         apiRequest<{ members: MemberItem[]; partnerships: PartnershipItem[] }>('/api/members'),
+        apiRequest<{ forms: unknown[] }>('/api/crm-forms').catch(() => ({ forms: [] })),
       ]);
       setThirdParties(tpRes.thirdParties);
       setContacts(tpRes.contacts);
       setMembers(memRes.members);
       setPartnerships(memRes.partnerships);
+      setWebFormsCount(crmFormsRes.forms.length);
       if (tpRes.thirdParties.length > 0) {
         if (!contactCompanyId) setContactCompanyId(String(tpRes.thirdParties[0].id));
         if (!ptPartyId) setPtPartyId(String(tpRes.thirdParties[0].id));
@@ -141,7 +145,7 @@ export function ThirdPartiesView({ permissions, enabledModules, focusHint, onNot
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Unable to load directory.', 'error');
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }
 
@@ -599,6 +603,18 @@ export function ThirdPartiesView({ permissions, enabledModules, focusHint, onNot
                 <span>Partnerships ({partnerships.length})</span>
               </button>
             )}
+            <button
+              type="button"
+              onClick={() => setTab('forms')}
+              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors inline-flex items-center gap-1.5 whitespace-nowrap ${
+                tab === 'forms'
+                  ? 'bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100 shadow-xs'
+                  : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900'
+              }`}
+            >
+              <Code2 className="w-3.5 h-3.5" />
+              <span>Web Forms ({webFormsCount})</span>
+            </button>
           </div>
 
           {tab === 'companies' && (
@@ -635,14 +651,16 @@ export function ThirdPartiesView({ permissions, enabledModules, focusHint, onNot
             </div>
           )}
 
-          <button
-            type="button"
-            onClick={handleExportPdf}
-            className="px-3 py-2 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-zinc-800 inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
-          >
-            <FileDown className="w-3.5 h-3.5" />
-            <span>Export PDF</span>
-          </button>
+          {tab !== 'forms' && (
+            <button
+              type="button"
+              onClick={handleExportPdf}
+              className="px-3 py-2 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-zinc-800 inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+            >
+              <FileDown className="w-3.5 h-3.5" />
+              <span>Export PDF</span>
+            </button>
+          )}
 
           {canWrite && tab === 'companies' && (
             <button
@@ -931,7 +949,7 @@ export function ThirdPartiesView({ permissions, enabledModules, focusHint, onNot
               </tbody>
             </table>
           </div>
-        ) : (
+        ) : tab === 'partnerships' ? (
           <div className="overflow-x-auto">
             <table className="w-full text-left text-sm">
               <thead>
@@ -987,6 +1005,18 @@ export function ThirdPartiesView({ permissions, enabledModules, focusHint, onNot
               </tbody>
             </table>
           </div>
+        ) : (
+          <CrmFormBuilderTab
+            canWrite={canWrite}
+            canDelete={canDelete}
+            onNotify={onNotify}
+            onOpenPartyCard={(partyId) => {
+              setTab('companies');
+              openDetail(partyId);
+            }}
+            onDirectoryUpdated={() => loadData(true)}
+            onFormCountChange={setWebFormsCount}
+          />
         )}
       </div>
 
