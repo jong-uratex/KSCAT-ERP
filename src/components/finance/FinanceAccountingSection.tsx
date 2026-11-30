@@ -576,7 +576,7 @@ export function FinanceAccountingSection({
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="inline-flex rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900 p-0.5 overflow-x-auto">
+        <div className="inline-flex flex-wrap items-center gap-0.5 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900 p-0.5">
           {(
             [
               ['ledger', 'Chart of Accounts & Journal'],

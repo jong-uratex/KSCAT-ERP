@@ -338,45 +338,162 @@ export function BillingView({ permissions, enabledModules, focusHint, onNotify }
         </div>
       </div>
 
-      {/* Single-line Horizontal Navigation Tabs */}
-      <div className="flex items-center gap-1 border-b border-zinc-200 dark:border-zinc-800 overflow-x-auto">
+      {/* Finance & Accounting Navigation Cards */}
+      <nav aria-label="Finance and accounting sections" className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-7 gap-2.5">
         {(
           [
-            ['customer_invoices', `Invoices & AR (${invoices.filter((i) => i.invoice_type === 'customer').length})`, Receipt],
-            ['recurring_invoices', `Recurring Invoices (${recurringInvoices.length})`, Repeat],
-            ['supplier_bills', `Supplier Bills & AP (${invoices.filter((i) => i.invoice_type === 'supplier').length})`, Wallet],
-            ['project_accounting', `Project Accounting (${projectProfitability.length})`, Briefcase],
-            ['treasury', `Treasury & SEPA (${accounts.length})`, Landmark],
+            {
+              key: 'customer_invoices',
+              label: 'Invoices & AR',
+              subtitle: 'Receivables & aging',
+              count: invoices.filter((i) => i.invoice_type === 'customer').length,
+              Icon: Receipt,
+            },
+            {
+              key: 'recurring_invoices',
+              label: 'Recurring Invoices',
+              subtitle: 'Cycles & templates',
+              count: recurringInvoices.length,
+              Icon: Repeat,
+            },
+            {
+              key: 'supplier_bills',
+              label: 'Supplier Bills & AP',
+              subtitle: 'Vendor payables',
+              count: invoices.filter((i) => i.invoice_type === 'supplier').length,
+              Icon: Wallet,
+            },
+            {
+              key: 'project_accounting',
+              label: 'Project Accounting',
+              subtitle: 'Job costing & P&L',
+              count: projectProfitability.length,
+              Icon: Briefcase,
+            },
+            {
+              key: 'treasury',
+              label: 'Treasury & SEPA',
+              subtitle: 'Bank & ISO batches',
+              count: accounts.length,
+              Icon: Landmark,
+            },
             ...(showAccounting
-              ? ([
-                  ['bank_reconciliation', 'Bank Reconciliation', ArrowLeftRight],
-                  ['general_ledger', 'General Ledger', FileSpreadsheet],
-                  ['accounting', 'GL & Statements', BookOpen],
-                ] as const)
+              ? [
+                  {
+                    key: 'bank_reconciliation' as const,
+                    label: 'Bank Reconciliation',
+                    subtitle: 'Match statements',
+                    Icon: ArrowLeftRight,
+                  },
+                  {
+                    key: 'general_ledger' as const,
+                    label: 'General Ledger',
+                    subtitle: 'Journal & lines',
+                    Icon: FileSpreadsheet,
+                  },
+                  {
+                    key: 'accounting' as const,
+                    label: 'GL & Statements',
+                    subtitle: 'COA, P&L & locks',
+                    Icon: BookOpen,
+                  },
+                ]
               : []),
-            ['budgets', 'Budgets', Target],
-            ['expense_approvals', 'Expense Approvals', ClipboardCheck],
-            ['fixed_assets', `Fixed Assets (${fixedAssets.length})`, Building2],
-            ['tax_compliance', 'Tax Compliance', Scale],
-            ['tax_fx', 'Tax, FX & Margins', Coins],
-            ['donations_loans', `Grants & Loans (${donations.length + loans.length})`, HeartHandshake],
-          ] as const
-        ).map(([key, label, Icon]) => (
-          <button
-            key={key}
-            type="button"
-            onClick={() => setTab(key)}
-            className={`inline-flex items-center gap-1.5 px-3.5 py-2.5 text-xs font-medium border-b-2 transition-colors whitespace-nowrap shrink-0 ${
-              tab === key
-                ? 'border-orange-700 text-orange-700 dark:text-orange-400'
-                : 'border-transparent text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-200'
-            }`}
-          >
-            <Icon className="w-3.5 h-3.5 shrink-0" />
-            <span>{label}</span>
-          </button>
-        ))}
-      </div>
+            {
+              key: 'budgets',
+              label: 'Budgets',
+              subtitle: 'Plan vs actual',
+              Icon: Target,
+            },
+            {
+              key: 'expense_approvals',
+              label: 'Expense Approvals',
+              subtitle: 'Claim sign-off',
+              Icon: ClipboardCheck,
+            },
+            {
+              key: 'fixed_assets',
+              label: 'Fixed Assets',
+              subtitle: 'Asset depreciation',
+              count: fixedAssets.length,
+              Icon: Building2,
+            },
+            {
+              key: 'tax_compliance',
+              label: 'Tax Compliance',
+              subtitle: 'VAT schedules',
+              Icon: Scale,
+            },
+            {
+              key: 'tax_fx',
+              label: 'Tax, FX & Margins',
+              subtitle: 'Rates & currencies',
+              Icon: Coins,
+            },
+            {
+              key: 'donations_loans',
+              label: 'Grants & Loans',
+              subtitle: 'Funding & credit',
+              count: donations.length + loans.length,
+              Icon: HeartHandshake,
+            },
+          ] as Array<{
+            key: BillingTab;
+            label: string;
+            subtitle: string;
+            count?: number;
+            Icon: typeof Receipt;
+          }>
+        ).map(({ key, label, subtitle, count, Icon }) => {
+          const isActive = tab === key;
+          return (
+            <button
+              key={key}
+              type="button"
+              onClick={() => setTab(key)}
+              aria-pressed={isActive}
+              className={`group text-left p-3 rounded-xl border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-600 ${
+                isActive
+                  ? 'border-orange-600 dark:border-orange-500 bg-orange-50/70 dark:bg-orange-950/30 ring-1 ring-orange-600/20'
+                  : 'border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 hover:border-zinc-300 dark:hover:border-zinc-700 hover:bg-zinc-50/70 dark:hover:bg-zinc-800/40'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <Icon
+                  className={`w-4 h-4 shrink-0 ${
+                    isActive
+                      ? 'text-orange-700 dark:text-orange-400'
+                      : 'text-zinc-500 dark:text-zinc-400 group-hover:text-zinc-700 dark:group-hover:text-zinc-200'
+                  }`}
+                />
+                {typeof count === 'number' && (
+                  <span
+                    className={`text-[11px] font-mono tabular-nums ${
+                      isActive
+                        ? 'font-semibold text-orange-700 dark:text-orange-400'
+                        : 'text-zinc-500 dark:text-zinc-400'
+                    }`}
+                  >
+                    {count}
+                  </span>
+                )}
+              </div>
+              <div
+                className={`mt-2 text-xs font-semibold leading-snug ${
+                  isActive
+                    ? 'text-orange-900 dark:text-orange-200'
+                    : 'text-zinc-900 dark:text-zinc-100'
+                }`}
+              >
+                {label}
+              </div>
+              <div className="mt-0.5 text-[11px] leading-snug text-zinc-500 dark:text-zinc-400 truncate">
+                {subtitle}
+              </div>
+            </button>
+          );
+        })}
+      </nav>
 
       <FeatureGuide
         title={BILLING_TAB_GUIDES[tab].title}
