@@ -11,6 +11,11 @@ import {
 import { hasPermission, type PermissionAction, type PermissionMap, type PermissionModule } from './rbac.ts';
 import type { AuthenticatedRequest } from './routes.ts';
 import { createCurrencyService, round2 } from './services/currencyService.ts';
+import {
+  rankServerSearchSuggestions,
+  type ServerSearchEntity,
+  type ServerSearchResult,
+} from './services/searchSuggestionEngine.ts';
 import { WebRouter, type ApiRequest, type ApiResponse, type NextFunction } from './web_router.ts';
 
 export type AuthenticatedReq = AuthenticatedRequest;
@@ -12653,13 +12658,366 @@ END:VEVENT`
     }
   });
 
+  async function collectStoredSearchEntities(
+    perms: PermissionMap | undefined,
+    enabled: Record<string, boolean>
+  ): Promise<ServerSearchEntity[]> {
+    const entities: ServerSearchEntity[] = [];
+
+    if (hasPermission(perms, 'crm', 'read') && enabled.crm !== false) {
+      const rows = (await db
+        .prepare(
+          `SELECT id, ref, name, party_type, email, city, status
+           FROM third_parties
+           ORDER BY id DESC
+           LIMIT 120`
+        )
+        .all()) as Array<{
+        id: number;
+        ref: string;
+        name: string;
+        party_type: string;
+        email: string;
+        city: string;
+        status: string;
+      }>;
+      const partyLabels: Record<string, string> = {
+        customer: 'Customer',
+        prospect: 'Prospect',
+        supplier: 'Supplier',
+        customer_supplier: 'Customer & Supplier',
+      };
+      for (const r of rows) {
+        entities.push({
+          uid: `crm-${r.id}`,
+          id: r.id,
+          ref: r.ref,
+          title: r.name,
+          subtitle: [partyLabels[r.party_type] ?? r.party_type, r.email || r.city].filter(Boolean).join(' · '),
+          category: 'Third Parties',
+          moduleKey: 'crm',
+          subTab: 'companies',
+          status: r.status,
+          aliases: [r.email, r.city].filter(Boolean),
+        });
+      }
+    }
+
+    if (hasPermission(perms, 'products', 'read') && enabled.products !== false) {
+      const rows = (await db
+        .prepare(
+          `SELECT id, ref, name, product_type, category, barcode, sell_price
+           FROM products
+           ORDER BY id DESC
+           LIMIT 120`
+        )
+        .all()) as Array<{
+        id: number;
+        ref: string;
+        name: string;
+        product_type: string;
+        category: string;
+        barcode: string;
+        sell_price: number;
+      }>;
+      for (const r of rows) {
+        entities.push({
+          uid: `product-${r.id}`,
+          id: r.id,
+          ref: r.ref,
+          title: r.name,
+          subtitle: [r.product_type === 'service' ? 'Service' : 'Product', r.category, r.barcode]
+            .filter(Boolean)
+            .join(' · '),
+          category: 'Products & Services',
+          moduleKey: 'inventory',
+          subTab: 'catalog',
+          amount: r.sell_price,
+          aliases: [r.category, r.barcode].filter(Boolean),
+        });
+      }
+    }
+
+    if (hasPermission(perms, 'sales', 'read') && enabled.sales !== false) {
+      const propRows = (await db
+        .prepare(
+          `SELECT p.id, p.ref, p.title, p.status, p.total_ttc, tp.name AS party_name
+           FROM proposals p
+           JOIN third_parties tp ON tp.id = p.third_party_id
+           ORDER BY p.id DESC
+           LIMIT 60`
+        )
+        .all()) as Array<{
+        id: number;
+        ref: string;
+        title: string;
+        status: string;
+        total_ttc: number;
+        party_name: string;
+      }>;
+      for (const r of propRows) {
+        entities.push({
+          uid: `proposal-${r.id}`,
+          id: r.id,
+          ref: r.ref,
+          title: r.title,
+          subtitle: r.party_name,
+          category: 'Proposals',
+          moduleKey: 'commerce',
+          subTab: 'proposals',
+          status: r.status,
+          amount: r.total_ttc,
+          aliases: [r.party_name].filter(Boolean),
+        });
+      }
+
+      const soRows = (await db
+        .prepare(
+          `SELECT so.id, so.ref, so.status, so.total_ttc, so.proposal_ref, tp.name AS party_name
+           FROM sales_orders so
+           JOIN third_parties tp ON tp.id = so.third_party_id
+           ORDER BY so.id DESC
+           LIMIT 60`
+        )
+        .all()) as Array<{
+        id: number;
+        ref: string;
+        status: string;
+        total_ttc: number;
+        proposal_ref: string;
+        party_name: string;
+      }>;
+      for (const r of soRows) {
+        entities.push({
+          uid: `so-${r.id}`,
+          id: r.id,
+          ref: r.ref,
+          title: `Sales Order ${r.ref}`,
+          subtitle: [r.party_name, r.proposal_ref ? `From ${r.proposal_ref}` : ''].filter(Boolean).join(' · '),
+          category: 'Sales Orders',
+          moduleKey: 'commerce',
+          subTab: 'sales_orders',
+          status: r.status,
+          amount: r.total_ttc,
+          aliases: [r.party_name, r.proposal_ref].filter(Boolean),
+        });
+      }
+    }
+
+    if (hasPermission(perms, 'purchasing', 'read') && enabled.purchasing !== false) {
+      const poRows = (await db
+        .prepare(
+          `SELECT po.id, po.ref, po.status, po.total_ttc, tp.name AS party_name
+           FROM purchase_orders po
+           JOIN third_parties tp ON tp.id = po.third_party_id
+           ORDER BY po.id DESC
+           LIMIT 60`
+        )
+        .all()) as Array<{
+        id: number;
+        ref: string;
+        status: string;
+        total_ttc: number;
+        party_name: string;
+      }>;
+      for (const r of poRows) {
+        entities.push({
+          uid: `po-${r.id}`,
+          id: r.id,
+          ref: r.ref,
+          title: `Purchase Order ${r.ref}`,
+          subtitle: r.party_name,
+          category: 'Purchase Orders',
+          moduleKey: 'commerce',
+          subTab: 'purchase_orders',
+          status: r.status,
+          amount: r.total_ttc,
+          aliases: [r.party_name].filter(Boolean),
+        });
+      }
+    }
+
+    if (hasPermission(perms, 'billing', 'read') && enabled.billing !== false) {
+      const invRows = (await db
+        .prepare(
+          `SELECT inv.id, inv.ref, inv.invoice_type, inv.status, inv.total_ttc, inv.source_ref, tp.name AS party_name
+           FROM invoices inv
+           JOIN third_parties tp ON tp.id = inv.third_party_id
+           ORDER BY inv.id DESC
+           LIMIT 60`
+        )
+        .all()) as Array<{
+        id: number;
+        ref: string;
+        invoice_type: 'customer' | 'supplier';
+        status: string;
+        total_ttc: number;
+        source_ref: string;
+        party_name: string;
+      }>;
+      for (const r of invRows) {
+        entities.push({
+          uid: `inv-${r.id}`,
+          id: r.id,
+          ref: r.ref,
+          title: `${r.invoice_type === 'supplier' ? 'Supplier Bill' : 'Invoice'} ${r.ref}`,
+          subtitle: [r.party_name, r.source_ref ? `Ref ${r.source_ref}` : ''].filter(Boolean).join(' · '),
+          category: 'Invoices & Bills',
+          moduleKey: 'billing',
+          subTab: r.invoice_type === 'supplier' ? 'supplier_bills' : 'customer_invoices',
+          status: r.status,
+          amount: r.total_ttc,
+          aliases: [r.party_name, r.source_ref].filter(Boolean),
+        });
+      }
+    }
+
+    if (hasPermission(perms, 'projects', 'read') && enabled.projects !== false) {
+      const projRows = (await db
+        .prepare(
+          `SELECT p.id, p.ref, p.title, p.status, tp.name AS party_name
+           FROM projects p
+           LEFT JOIN third_parties tp ON tp.id = p.third_party_id
+           ORDER BY p.id DESC
+           LIMIT 60`
+        )
+        .all()) as Array<{
+        id: number;
+        ref: string;
+        title: string;
+        status: string;
+        party_name: string | null;
+      }>;
+      for (const r of projRows) {
+        entities.push({
+          uid: `proj-${r.id}`,
+          id: r.id,
+          ref: r.ref,
+          title: r.title,
+          subtitle: r.party_name || 'Internal Project',
+          category: 'Projects',
+          moduleKey: 'projects',
+          subTab: 'projects',
+          status: r.status,
+          aliases: r.party_name ? [r.party_name] : [],
+        });
+      }
+    }
+
+    if (hasPermission(perms, 'support', 'read') && enabled.support !== false) {
+      const tckRows = (await db
+        .prepare(
+          `SELECT t.id, t.ref, t.subject, t.status, t.severity, tp.name AS party_name
+           FROM tickets t
+           LEFT JOIN third_parties tp ON tp.id = t.third_party_id
+           ORDER BY t.id DESC
+           LIMIT 50`
+        )
+        .all()) as Array<{
+        id: number;
+        ref: string;
+        subject: string;
+        status: string;
+        severity: string;
+        party_name: string | null;
+      }>;
+      for (const r of tckRows) {
+        entities.push({
+          uid: `tck-${r.id}`,
+          id: r.id,
+          ref: r.ref,
+          title: r.subject,
+          subtitle: [r.party_name || 'Support Desk', r.severity].join(' · '),
+          category: 'Tickets',
+          moduleKey: 'support',
+          subTab: 'tickets',
+          status: r.status,
+          aliases: r.party_name ? [r.party_name] : [],
+        });
+      }
+    }
+
+    if (hasPermission(perms, 'hr', 'read') && enabled.hr !== false) {
+      const empRows = (await db
+        .prepare(
+          `SELECT id, ref, full_name, department, job_title, status
+           FROM employees
+           ORDER BY id DESC
+           LIMIT 60`
+        )
+        .all()) as Array<{
+        id: number;
+        ref: string;
+        full_name: string;
+        department: string;
+        job_title: string;
+        status: string;
+      }>;
+      for (const r of empRows) {
+        entities.push({
+          uid: `emp-${r.id}`,
+          id: r.id,
+          ref: r.ref,
+          title: r.full_name,
+          subtitle: [r.job_title, r.department].filter(Boolean).join(' · '),
+          category: 'Employees',
+          moduleKey: 'hr',
+          subTab: 'employees',
+          status: r.status,
+          aliases: [r.department, r.job_title].filter(Boolean),
+        });
+      }
+    }
+
+    if (hasPermission(perms, 'manufacturing', 'read') && enabled.manufacturing !== false) {
+      const moRows = (await db
+        .prepare(
+          `SELECT mo.id, mo.ref, mo.status, mo.qty_planned, p.name AS product_name
+           FROM manufacturing_orders mo
+           JOIN products p ON p.id = mo.product_id
+           ORDER BY mo.id DESC
+           LIMIT 50`
+        )
+        .all()) as Array<{
+        id: number;
+        ref: string;
+        status: string;
+        qty_planned: number;
+        product_name: string;
+      }>;
+      for (const r of moRows) {
+        entities.push({
+          uid: `mo-${r.id}`,
+          id: r.id,
+          ref: r.ref,
+          title: `MO ${r.ref} — ${r.product_name}`,
+          subtitle: `Planned qty: ${r.qty_planned}`,
+          category: 'Manufacturing Orders',
+          moduleKey: 'manufacturing',
+          subTab: 'orders',
+          status: r.status,
+          aliases: [r.product_name].filter(Boolean),
+        });
+      }
+    }
+
+    return entities;
+  }
+
   // ========================
-  // GLOBAL CROSS-MODULE SEARCH
+  // GLOBAL CROSS-MODULE SEARCH & ENTITY LEXICON
   // ========================
+  router.get('/search/index', authenticate, async (req: AuthenticatedReq, res) => {
+    const perms = req.authPermissions;
+    const enabled = await getEnabledModulesMap(db);
+    const entities = await collectStoredSearchEntities(perms, enabled);
+    res.json({ entities, indexedAt: Date.now() });
+  });
+
   router.get('/search', authenticate, async (req: AuthenticatedReq, res) => {
     const rawQ = String(req.query.q ?? '').trim();
     if (!rawQ) {
-      res.json({ results: [] });
+      res.json({ results: [], suggestions: [], didYouMean: null });
       return;
     }
 
@@ -12669,18 +13027,7 @@ END:VEVENT`
     const cleanIdStr = rawQ.replace(/^#/, '');
     const numericId = /^\d+$/.test(cleanIdStr) ? Number(cleanIdStr) : -1;
 
-    interface SearchRow {
-      uid: string;
-      id: number;
-      ref: string;
-      title: string;
-      subtitle: string;
-      category: string;
-      moduleKey: string;
-      subTab?: string;
-      status?: string;
-      amount?: number | null;
-    }
+    type SearchRow = ServerSearchResult;
 
     const results: SearchRow[] = [];
 
@@ -13022,7 +13369,18 @@ END:VEVENT`
       }
     }
 
-    res.json({ results });
+    let suggestions: ReturnType<typeof rankServerSearchSuggestions>['suggestions'] = [];
+    let didYouMean: ReturnType<typeof rankServerSearchSuggestions>['didYouMean'] = null;
+
+    if (rawQ.length >= 2 && results.length < 5) {
+      const entityPool = await collectStoredSearchEntities(perms, enabled);
+      const excludeUids = new Set(results.map((r) => r.uid));
+      const ranked = rankServerSearchSuggestions(rawQ, entityPool, excludeUids, 6);
+      suggestions = ranked.suggestions;
+      didYouMean = ranked.didYouMean;
+    }
+
+    res.json({ results, suggestions, didYouMean });
   });
 
   // ========================

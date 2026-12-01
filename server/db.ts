@@ -1201,6 +1201,10 @@ export const SCHEMA_SQL = `
     default_incoterm TEXT NOT NULL DEFAULT 'FOB',
     fiscal_year_start INTEGER NOT NULL DEFAULT 1,
     date_format TEXT NOT NULL DEFAULT 'MMM d, yyyy',
+    theme_preset TEXT NOT NULL DEFAULT 'terracotta',
+    theme_accent TEXT NOT NULL DEFAULT '#c2410c',
+    theme_surface TEXT NOT NULL DEFAULT 'zinc',
+    theme_mode TEXT NOT NULL DEFAULT 'light',
     updated_at TEXT NOT NULL DEFAULT (datetime('now'))
   );
 `;
@@ -3367,7 +3371,7 @@ export async function initDatabase(db: DbClient): Promise<void> {
   } else {
     // Fast probe on cold Cloudflare Worker isolates: skip full DDL if already initialized & upgraded
     try {
-      const row = await db.prepare('SELECT id FROM system_settings WHERE id = 1').get();
+      const row = await db.prepare('SELECT id, theme_preset, theme_accent, theme_surface, theme_mode FROM system_settings WHERE id = 1').get();
       await db.prepare('SELECT invoice_kind, project_id, currency FROM invoices LIMIT 1').get();
       await db.prepare('SELECT reconciled FROM bank_transactions LIMIT 1').get();
       await db.prepare('SELECT project_id, currency, exchange_rate, original_amount FROM journal_entries LIMIT 1').get();
@@ -3454,6 +3458,10 @@ export async function initDatabase(db: DbClient): Promise<void> {
   await ensureColumn(db, 'recurring_invoices', 'last_run_at', "TEXT NOT NULL DEFAULT ''");
   await ensureColumn(db, 'recurring_invoices', 'subtotal_ht', 'REAL NOT NULL DEFAULT 0');
   await ensureColumn(db, 'recurring_invoices', 'tax_total', 'REAL NOT NULL DEFAULT 0');
+  await ensureColumn(db, 'system_settings', 'theme_preset', "TEXT NOT NULL DEFAULT 'terracotta'");
+  await ensureColumn(db, 'system_settings', 'theme_accent', "TEXT NOT NULL DEFAULT '#c2410c'");
+  await ensureColumn(db, 'system_settings', 'theme_surface', "TEXT NOT NULL DEFAULT 'zinc'");
+  await ensureColumn(db, 'system_settings', 'theme_mode', "TEXT NOT NULL DEFAULT 'light'");
 
   // Upgrade legacy recurring_invoices CHECK constraint if created with only (monthly, quarterly, annual)
   try {

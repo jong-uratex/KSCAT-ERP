@@ -1,6 +1,7 @@
 import { jsPDF } from 'jspdf';
 import autoTable, { type CellInput, type Styles } from 'jspdf-autotable';
 import type { SystemSettings } from '../types/erp';
+import { hexToRgbTuple, resolveThemeAccentScale } from './theme';
 
 export type PdfColumnAlign = 'left' | 'center' | 'right';
 
@@ -99,6 +100,22 @@ export function getPdfCompanyContext(): Partial<SystemSettings> {
   return activeCompanyContext;
 }
 
+function getPdfAccentRgb(): [number, number, number] {
+  const { scale } = resolveThemeAccentScale(
+    activeCompanyContext.theme_preset,
+    activeCompanyContext.theme_accent
+  );
+  return hexToRgbTuple(scale[700]);
+}
+
+function getPdfAccentSoftRgb(): [number, number, number] {
+  const { scale } = resolveThemeAccentScale(
+    activeCompanyContext.theme_preset,
+    activeCompanyContext.theme_accent
+  );
+  return hexToRgbTuple(scale[50]);
+}
+
 export function normalizePdfText(raw: unknown): string {
   if (raw === null || raw === undefined) return '';
   return String(raw)
@@ -160,9 +177,10 @@ function drawLetterhead(
   doc.setTextColor(24, 24, 27);
   doc.text(companyName, marginX, 14);
 
+  const accentRgb = getPdfAccentRgb();
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(8.5);
-  doc.setTextColor(194, 65, 12); // burnt terracotta accent
+  doc.setTextColor(accentRgb[0], accentRgb[1], accentRgb[2]);
   doc.text(moduleLine, marginX, 18.8);
 
   const contactBits = [
@@ -197,7 +215,7 @@ function drawLetterhead(
   if (opts.rightBadge) {
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(8);
-    doc.setTextColor(194, 65, 12);
+    doc.setTextColor(accentRgb[0], accentRgb[1], accentRgb[2]);
     doc.text(normalizePdfText(opts.rightBadge), rightX, rightY, { align: 'right' });
     rightY += 4;
   }
@@ -219,7 +237,7 @@ function drawLetterhead(
   doc.text(`Generated ${formatGeneratedTimestamp()}`, rightX, rightY + 0.5, { align: 'right' });
 
   const dividerY = Math.max(leftEndY, rightY + 2) + 2;
-  doc.setDrawColor(194, 65, 12);
+  doc.setDrawColor(accentRgb[0], accentRgb[1], accentRgb[2]);
   doc.setLineWidth(0.7);
   doc.line(marginX, dividerY, pageWidth - marginX, dividerY);
 
@@ -325,9 +343,10 @@ function drawKpiRow(doc: jsPDF, startY: number, kpis: PdfKpiItem[]): number {
     doc.setLineWidth(0.25);
     doc.roundedRect(x, startY, cardWidth, cardHeight, 1.5, 1.5, 'FD');
 
+    const accentRgb = getPdfAccentRgb();
     const toneColor: [number, number, number] =
       kpi.tone === 'accent'
-        ? [194, 65, 12]
+        ? accentRgb
         : kpi.tone === 'positive'
           ? [4, 120, 87]
           : kpi.tone === 'warning'
@@ -602,9 +621,10 @@ export function exportStructuredDocumentToPdf<T = Record<string, unknown>>(
     doc.setLineWidth(0.25);
     doc.roundedRect(x, cursorY, halfWidth, blockHeight, 1.5, 1.5, 'FD');
 
+    const docAccentRgb = getPdfAccentRgb();
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(7.5);
-    doc.setTextColor(194, 65, 12);
+    doc.setTextColor(docAccentRgb[0], docAccentRgb[1], docAccentRgb[2]);
     doc.text(normalizePdfText(block.heading).toUpperCase(), x + 3, cursorY + 4.6);
 
     doc.setFont('helvetica', 'normal');
@@ -684,6 +704,8 @@ export function exportStructuredDocumentToPdf<T = Record<string, unknown>>(
   }
 
   const totalsWidth = 82;
+  const totalsAccentRgb = getPdfAccentRgb();
+  const totalsSoftRgb = getPdfAccentSoftRgb();
   autoTable(doc, {
     startY: totalsStartY,
     margin: { left: pageWidth - marginX - totalsWidth, right: marginX, bottom: 16 },
@@ -694,8 +716,8 @@ export function exportStructuredDocumentToPdf<T = Record<string, unknown>>(
         content: normalizePdfText(t.label),
         styles: {
           fontStyle: t.emphasis ? 'bold' : 'normal',
-          textColor: t.emphasis ? [194, 65, 12] : [63, 63, 70],
-          fillColor: t.emphasis ? [255, 247, 237] : [255, 255, 255],
+          textColor: t.emphasis ? totalsAccentRgb : [63, 63, 70],
+          fillColor: t.emphasis ? totalsSoftRgb : [255, 255, 255],
         },
       },
       {
@@ -703,8 +725,8 @@ export function exportStructuredDocumentToPdf<T = Record<string, unknown>>(
         styles: {
           halign: 'right',
           fontStyle: 'bold',
-          textColor: t.emphasis ? [194, 65, 12] : [24, 24, 27],
-          fillColor: t.emphasis ? [255, 247, 237] : [255, 255, 255],
+          textColor: t.emphasis ? totalsAccentRgb : [24, 24, 27],
+          fillColor: t.emphasis ? totalsSoftRgb : [255, 255, 255],
         },
       },
     ]),

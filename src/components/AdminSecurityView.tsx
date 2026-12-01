@@ -1,13 +1,19 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import {
   Boxes,
+  Check,
   Lock,
+  Monitor,
+  Moon,
+  Palette,
   Pencil,
   Plug,
   Plus,
+  RotateCcw,
   ScrollText,
   Shield,
   Sliders,
+  Sun,
   Trash2,
   Unlock,
   UserPlus,
@@ -15,6 +21,16 @@ import {
 } from 'lucide-react';
 import { apiRequest, can } from '../lib/api';
 import { formatDateTime } from '../lib/format';
+import {
+  ERP_SURFACE_PALETTES,
+  ERP_THEME_PRESETS,
+  applyErpThemeToDocument,
+  normalizeHex,
+  resolveThemeAccentScale,
+  type ThemeModeKey,
+  type ThemePresetKey,
+  type ThemeSurfaceKey,
+} from '../lib/theme';
 import type {
   OptionalModuleConfig,
   PermissionAction,
@@ -42,7 +58,7 @@ const ADMIN_TAB_GUIDES: Record<
   },
   system: {
     title: 'System & Company Settings',
-    description: 'Configure organization identity, default currency, localization format, and workspace-wide preferences.',
+    description: 'Configure organization identity, ERP color theme & appearance, default currency, and workspace-wide preferences.',
   },
   roles: {
     title: 'RBAC Permissions Matrix',
@@ -102,6 +118,8 @@ export function AdminSecurityView({
   const [selectedRoleId, setSelectedRoleId] = useState<number | null>(null);
   const [policy, setPolicy] = useState<SecurityPolicy | null>(null);
   const [sysSettings, setSysSettings] = useState<SystemSettings | null>(null);
+  const savedThemeRef = useRef<Partial<SystemSettings> | null>(null);
+  const [customHexDraft, setCustomHexDraft] = useState('#c2410c');
   const [modules, setModules] = useState<OptionalModuleConfig[]>([]);
   const [ldapCfg, setLdapCfg] = useState({
     enabled: false,
@@ -175,6 +193,13 @@ export function AdminSecurityView({
         setCatalog(cRes.catalog);
         setPolicy(pRes.policy);
         setSysSettings(sRes.settings);
+        savedThemeRef.current = {
+          theme_preset: sRes.settings.theme_preset ?? 'terracotta',
+          theme_accent: sRes.settings.theme_accent ?? '#c2410c',
+          theme_surface: sRes.settings.theme_surface ?? 'zinc',
+          theme_mode: sRes.settings.theme_mode ?? 'light',
+        };
+        setCustomHexDraft(normalizeHex(sRes.settings.theme_accent, '#c2410c'));
         setModules(modRes.modules);
         if (intRes.integrations.ldap) {
           setLdapCfg((prev) => ({
@@ -208,6 +233,11 @@ export function AdminSecurityView({
 
   useEffect(() => {
     loadAll();
+    return () => {
+      if (savedThemeRef.current) {
+        applyErpThemeToDocument(savedThemeRef.current, { applyColorMode: true });
+      }
+    };
   }, []);
 
   useEffect(() => {
@@ -435,9 +465,35 @@ export function AdminSecurityView({
     }
   }
 
+  function updateThemeDraft(patch: Partial<SystemSettings>, applyColorMode = false) {
+    setSysSettings((prev) => {
+      if (!prev) return prev;
+      const next = { ...prev, ...patch };
+      applyErpThemeToDocument(next, { applyColorMode });
+      return next;
+    });
+  }
+
+  function resetThemeToDefault() {
+    setCustomHexDraft('#c2410c');
+    updateThemeDraft(
+      {
+        theme_preset: 'terracotta',
+        theme_accent: '#c2410c',
+        theme_surface: 'zinc',
+        theme_mode: 'light',
+      },
+      true
+    );
+  }
+
   async function handleSaveSystemSettings(e: FormEvent) {
     e.preventDefault();
     if (!sysSettings) return;
+    const normalizedAccent = normalizeHex(sysSettings.theme_accent, '#c2410c');
+    const nextThemePreset = (sysSettings.theme_preset ?? 'terracotta') as ThemePresetKey;
+    const nextThemeSurface = (sysSettings.theme_surface ?? 'zinc') as ThemeSurfaceKey;
+    const nextThemeMode = (sysSettings.theme_mode ?? 'light') as ThemeModeKey;
     try {
       await apiRequest('/api/admin/settings', {
         method: 'PUT',
@@ -454,9 +510,19 @@ export function AdminSecurityView({
           defaultIncoterm: sysSettings.default_incoterm,
           fiscalYearStart: sysSettings.fiscal_year_start,
           dateFormat: sysSettings.date_format,
+          themePreset: nextThemePreset,
+          themeAccent: normalizedAccent,
+          themeSurface: nextThemeSurface,
+          themeMode: nextThemeMode,
         },
       });
-      onNotify('System settings saved.');
+      savedThemeRef.current = {
+        theme_preset: nextThemePreset,
+        theme_accent: normalizedAccent,
+        theme_surface: nextThemeSurface,
+        theme_mode: nextThemeMode,
+      };
+      onNotify('System settings and ERP theme saved.');
       await onSettingsChanged();
       await loadAll();
     } catch (err) {
@@ -1194,6 +1260,290 @@ export function AdminSecurityView({
               </select>
             </div>
           </div>
+
+          {/* ERP Appearance & Color Theme */}
+          {(() => {
+            const activePreset = (sysSettings.theme_preset ?? 'terracotta') as ThemePresetKey;
+            const activeSurface = (sysSettings.theme_surface ?? 'zinc') as ThemeSurfaceKey;
+            const activeMode = (sysSettings.theme_mode ?? 'light') as ThemeModeKey;
+            const activeAccent = resolveThemeAccentScale(activePreset, sysSettings.theme_accent);
+
+            return (
+              <div className="pt-5 border-t border-zinc-200 dark:border-zinc-800 space-y-5">
+                <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                  <div className="flex items-start gap-2.5">
+                    <div className="p-2 rounded-lg bg-orange-50 dark:bg-orange-950/40 border border-orange-200 dark:border-orange-900/50 text-orange-700 dark:text-orange-400 shrink-0">
+                      <Palette className="w-4 h-4" />
+                    </div>
+                    <div>
+                      <h4 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                        ERP Appearance &amp; Color Theme
+                      </h4>
+                      <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
+                        Customize the primary brand accent, neutral surface tone, and default light/dark mode across the workspace, dashboard charts, and PDF exports. Changes preview live — click Save System Settings to apply organization-wide.
+                      </p>
+                    </div>
+                  </div>
+                  {canAdminWrite && (
+                    <button
+                      type="button"
+                      onClick={resetThemeToDefault}
+                      className="self-start sm:self-center inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-700 text-xs font-medium text-zinc-700 dark:text-zinc-300 hover:bg-zinc-50 dark:hover:bg-zinc-800 shrink-0"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      <span>Reset Default</span>
+                    </button>
+                  )}
+                </div>
+
+                {/* Preset Accent Palettes */}
+                <div className="space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <label className="text-xs font-medium text-zinc-700 dark:text-zinc-300">
+                      Brand Accent Color Presets
+                    </label>
+                    <span className="text-[11px] font-mono text-zinc-500 dark:text-zinc-400">
+                      Active primary: {activeAccent.scale[700].toUpperCase()}
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+                    {ERP_THEME_PRESETS.map((preset) => {
+                      const selected = activePreset === preset.key;
+                      return (
+                        <button
+                          key={preset.key}
+                          type="button"
+                          disabled={!canAdminWrite}
+                          onClick={() => {
+                            setCustomHexDraft(preset.primaryHex);
+                            updateThemeDraft({
+                              theme_preset: preset.key,
+                              theme_accent: preset.primaryHex,
+                            });
+                          }}
+                          className={`text-left p-3 rounded-xl border transition-all disabled:opacity-60 ${
+                            selected
+                              ? 'border-orange-600 bg-orange-50/70 dark:bg-orange-950/25 ring-1 ring-orange-600/30'
+                              : 'border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950/40 hover:border-zinc-300 dark:hover:border-zinc-700'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2 mb-2">
+                            <div className="flex items-center gap-1.5">
+                              <span
+                                className="w-5 h-5 rounded-md border border-black/10 shrink-0"
+                                style={{ backgroundColor: preset.scale[700] }}
+                              />
+                              <span
+                                className="w-3.5 h-5 rounded-md border border-black/5 shrink-0"
+                                style={{ backgroundColor: preset.scale[500] }}
+                              />
+                              <span
+                                className="w-3.5 h-5 rounded-md border border-black/5 shrink-0"
+                                style={{ backgroundColor: preset.scale[100] }}
+                              />
+                            </div>
+                            {selected && (
+                              <span className="inline-flex items-center justify-center w-5 h-5 rounded-full bg-orange-700 text-white">
+                                <Check className="w-3 h-3" />
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+                            {preset.name}
+                          </div>
+                          <div className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-0.5 line-clamp-1">
+                            {preset.description}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Custom Hex Color Picker */}
+                <div
+                  className={`p-4 rounded-xl border transition-colors ${
+                    activePreset === 'custom'
+                      ? 'border-orange-600 bg-orange-50/50 dark:bg-orange-950/20'
+                      : 'border-zinc-200 dark:border-zinc-800 bg-zinc-50/60 dark:bg-zinc-950/40'
+                  }`}
+                >
+                  <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <span className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+                          Custom Brand Hex Color
+                        </span>
+                        {activePreset === 'custom' && (
+                          <span className="text-[11px] font-medium text-orange-700 dark:text-orange-400">
+                            Active
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-0.5">
+                        Pick any corporate hex color and the theme engine automatically derives contrast-safe highlights, borders, buttons, and PDF accents.
+                      </p>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      <label className="relative inline-flex items-center gap-2 px-2.5 py-1.5 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 cursor-pointer">
+                        <input
+                          type="color"
+                          aria-label="Choose custom ERP brand color"
+                          disabled={!canAdminWrite}
+                          value={normalizeHex(customHexDraft, activeAccent.primaryHex)}
+                          onChange={(e) => {
+                            const hex = normalizeHex(e.target.value);
+                            setCustomHexDraft(hex);
+                            updateThemeDraft({
+                              theme_preset: 'custom',
+                              theme_accent: hex,
+                            });
+                          }}
+                          className="w-6 h-6 rounded cursor-pointer border-0 bg-transparent p-0"
+                        />
+                        <span className="text-xs font-medium text-zinc-700 dark:text-zinc-300">
+                          Picker
+                        </span>
+                      </label>
+
+                      <input
+                        type="text"
+                        aria-label="Custom brand color hex code"
+                        disabled={!canAdminWrite}
+                        maxLength={7}
+                        placeholder="#c2410c"
+                        value={customHexDraft}
+                        onChange={(e) => {
+                          const raw = e.target.value;
+                          setCustomHexDraft(raw);
+                          if (/^#?[0-9a-fA-F]{6}$/.test(raw.trim())) {
+                            const hex = normalizeHex(raw);
+                            updateThemeDraft({
+                              theme_preset: 'custom',
+                              theme_accent: hex,
+                            });
+                          }
+                        }}
+                        className="w-28 px-3 py-1.5 text-xs font-mono uppercase rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100"
+                      />
+
+                      <div className="flex items-center gap-1 pl-1" aria-label="Generated accent scale preview">
+                        {([50, 200, 500, 700, 900] as const).map((step) => (
+                          <span
+                            key={step}
+                            title={`Scale ${step}: ${activeAccent.scale[step]}`}
+                            className="w-5 h-6 rounded border border-zinc-200 dark:border-zinc-700"
+                            style={{ backgroundColor: activeAccent.scale[step] }}
+                          />
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Neutral Surface Tone & Default Mode */}
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                  <div className="space-y-2">
+                    <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300">
+                      Workspace Surface Tone
+                    </label>
+                    <div className="grid grid-cols-3 gap-2.5">
+                      {(Object.keys(ERP_SURFACE_PALETTES) as ThemeSurfaceKey[]).map((key) => {
+                        const surface = ERP_SURFACE_PALETTES[key];
+                        const selected = activeSurface === key;
+                        return (
+                          <button
+                            key={key}
+                            type="button"
+                            disabled={!canAdminWrite}
+                            onClick={() => updateThemeDraft({ theme_surface: key })}
+                            className={`text-left p-3 rounded-xl border transition-all disabled:opacity-60 ${
+                              selected
+                                ? 'border-orange-600 bg-orange-50/70 dark:bg-orange-950/25 ring-1 ring-orange-600/30'
+                                : 'border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950/40 hover:border-zinc-300 dark:hover:border-zinc-700'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-1 mb-2">
+                              <div className="flex items-center gap-1">
+                                <span
+                                  className="w-4 h-4 rounded border border-zinc-300"
+                                  style={{ backgroundColor: surface.scale[100] }}
+                                />
+                                <span
+                                  className="w-4 h-4 rounded border border-zinc-300"
+                                  style={{ backgroundColor: surface.scale[300] }}
+                                />
+                                <span
+                                  className="w-4 h-4 rounded border border-zinc-700"
+                                  style={{ backgroundColor: surface.scale[900] }}
+                                />
+                              </div>
+                              {selected && <Check className="w-3.5 h-3.5 text-orange-700 dark:text-orange-400" />}
+                            </div>
+                            <div className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+                              {surface.name}
+                            </div>
+                            <div className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-0.5 line-clamp-1">
+                              {surface.description}
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div className="space-y-2">
+                    <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300">
+                      Default Workspace Mode
+                    </label>
+                    <div className="grid grid-cols-3 gap-2.5">
+                      {(
+                        [
+                          { key: 'light', label: 'Light Mode', desc: 'Bright daylight canvas', Icon: Sun },
+                          { key: 'dark', label: 'Dark Mode', desc: 'Low-glare dark canvas', Icon: Moon },
+                          { key: 'system', label: 'System Sync', desc: 'Match OS appearance', Icon: Monitor },
+                        ] as const
+                      ).map(({ key, label, desc, Icon }) => {
+                        const selected = activeMode === key;
+                        return (
+                          <button
+                            key={key}
+                            type="button"
+                            disabled={!canAdminWrite}
+                            onClick={() => updateThemeDraft({ theme_mode: key }, true)}
+                            className={`text-left p-3 rounded-xl border transition-all disabled:opacity-60 ${
+                              selected
+                                ? 'border-orange-600 bg-orange-50/70 dark:bg-orange-950/25 ring-1 ring-orange-600/30'
+                                : 'border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950/40 hover:border-zinc-300 dark:hover:border-zinc-700'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-1 mb-2">
+                              <Icon
+                                className={`w-4 h-4 ${
+                                  selected
+                                    ? 'text-orange-700 dark:text-orange-400'
+                                    : 'text-zinc-500 dark:text-zinc-400'
+                                }`}
+                              />
+                              {selected && <Check className="w-3.5 h-3.5 text-orange-700 dark:text-orange-400" />}
+                            </div>
+                            <div className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+                              {label}
+                            </div>
+                            <div className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-0.5 line-clamp-1">
+                              {desc}
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            );
+          })()}
 
           {canAdminWrite && (
             <div className="flex justify-end">

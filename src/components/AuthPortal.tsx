@@ -10,6 +10,7 @@ import {
   Smartphone,
 } from 'lucide-react';
 import { apiRequest, setAuthToken } from '../lib/api';
+import { applyErpThemeToDocument } from '../lib/theme';
 import type {
   EnabledModulesMap,
   PermissionMap,
@@ -81,17 +82,26 @@ export function AuthPortal({ onAuthenticated }: AuthPortalProps) {
   const [pendingAuthSuccess, setPendingAuthSuccess] = useState<AuthSuccessPayload | null>(null);
   const [copiedRecovery, setCopiedRecovery] = useState(false);
 
+  const [brandName, setBrandName] = useState('KSCAT-ERP');
+
   useEffect(() => {
     let active = true;
     apiRequest<{
       needsBootstrap: boolean;
       hasEnvBootPasscode: boolean;
       minPasswordLength: number;
+      systemSettings?: Partial<SystemSettings>;
     }>('/api/auth/status', { skipAuthCheck: true })
       .then((res) => {
         if (!active) return;
         setHasEnvBootPasscode(res.hasEnvBootPasscode);
         setMinPasswordLength(res.minPasswordLength || 10);
+        if (res.systemSettings) {
+          applyErpThemeToDocument(res.systemSettings, { applyColorMode: true });
+          if (res.systemSettings.app_name) {
+            setBrandName(res.systemSettings.app_name);
+          }
+        }
         setStep(res.needsBootstrap ? 'bootstrap' : 'login');
       })
       .catch((err) => {
@@ -278,7 +288,7 @@ export function AuthPortal({ onAuthenticated }: AuthPortalProps) {
         <div>
           <div className="flex items-center">
             <span className="font-display text-xl font-bold tracking-tight text-white">
-              KSCAT-ERP
+              {brandName}
             </span>
           </div>
 

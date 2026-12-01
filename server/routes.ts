@@ -76,6 +76,10 @@ interface SystemSettingsRow {
   default_incoterm: string;
   fiscal_year_start: number;
   date_format: string;
+  theme_preset: string;
+  theme_accent: string;
+  theme_surface: string;
+  theme_mode: string;
   updated_at: string;
 }
 
@@ -374,11 +378,22 @@ export function createApiRouter(db: DbClient, env: AppEnv): WebRouter {
   router.get('/auth/status', async (_req, res) => {
     const countRow = (await db.prepare('SELECT COUNT(*) as cnt FROM users').get()) as { cnt: number };
     const policy = (await getSecurityPolicy());
+    const settings = (await getSystemSettings());
     const envPasscodeSet = Boolean(env.ADMIN_BOOT_PASSCODE && env.ADMIN_BOOT_PASSCODE.trim().length > 0);
     res.json({
       needsBootstrap: countRow.cnt === 0,
       hasEnvBootPasscode: envPasscodeSet,
       minPasswordLength: policy.min_password_length,
+      systemSettings: settings
+        ? {
+            app_name: settings.app_name,
+            company_name: settings.company_name,
+            theme_preset: settings.theme_preset,
+            theme_accent: settings.theme_accent,
+            theme_surface: settings.theme_surface,
+            theme_mode: settings.theme_mode,
+          }
+        : undefined,
     });
   });
 
@@ -4118,6 +4133,10 @@ export function createApiRouter(db: DbClient, env: AppEnv): WebRouter {
       defaultIncoterm,
       fiscalYearStart,
       dateFormat,
+      themePreset,
+      themeAccent,
+      themeSurface,
+      themeMode,
     } = req.body ?? {};
 
     const cleanAppName = String(appName ?? 'KSCAT-ERP').trim() || 'KSCAT-ERP';
@@ -4125,6 +4144,21 @@ export function createApiRouter(db: DbClient, env: AppEnv): WebRouter {
     const cleanCurrency = String(defaultCurrency ?? 'USD').trim().toUpperCase().slice(0, 3) || 'USD';
     const taxRate = Number(defaultTaxRate);
     const fiscalStart = Number(fiscalYearStart);
+
+    const allowedPresets = ['terracotta', 'cobalt', 'emerald', 'indigo', 'teal', 'crimson', 'amber', 'graphite', 'custom'];
+    const rawPreset = String(themePreset ?? beforeSettings.theme_preset ?? 'terracotta').trim().toLowerCase();
+    const cleanThemePreset = allowedPresets.includes(rawPreset) ? rawPreset : 'terracotta';
+
+    const rawAccent = String(themeAccent ?? beforeSettings.theme_accent ?? '#c2410c').trim().toLowerCase();
+    const cleanThemeAccent = /^#[0-9a-f]{6}$/.test(rawAccent) ? rawAccent : '#c2410c';
+
+    const allowedSurfaces = ['zinc', 'slate', 'stone'];
+    const rawSurface = String(themeSurface ?? beforeSettings.theme_surface ?? 'zinc').trim().toLowerCase();
+    const cleanThemeSurface = allowedSurfaces.includes(rawSurface) ? rawSurface : 'zinc';
+
+    const allowedModes = ['light', 'dark', 'system'];
+    const rawMode = String(themeMode ?? beforeSettings.theme_mode ?? 'light').trim().toLowerCase();
+    const cleanThemeMode = allowedModes.includes(rawMode) ? rawMode : 'light';
 
     (await db.prepare(
       `UPDATE system_settings
@@ -4140,6 +4174,10 @@ export function createApiRouter(db: DbClient, env: AppEnv): WebRouter {
            default_incoterm = ?,
            fiscal_year_start = ?,
            date_format = ?,
+           theme_preset = ?,
+           theme_accent = ?,
+           theme_surface = ?,
+           theme_mode = ?,
            updated_at = datetime('now')
        WHERE id = 1`
     ).run(
@@ -4154,7 +4192,11 @@ export function createApiRouter(db: DbClient, env: AppEnv): WebRouter {
       String(defaultPaymentTerms ?? 'Net 30').trim() || 'Net 30',
       String(defaultIncoterm ?? 'FOB').trim() || 'FOB',
       Number.isFinite(fiscalStart) ? Math.min(12, Math.max(1, fiscalStart)) : 1,
-      String(dateFormat ?? 'MMM d, yyyy').trim() || 'MMM d, yyyy'
+      String(dateFormat ?? 'MMM d, yyyy').trim() || 'MMM d, yyyy',
+      cleanThemePreset,
+      cleanThemeAccent,
+      cleanThemeSurface,
+      cleanThemeMode
     ));
 
     const afterSettings = (await getSystemSettings());
@@ -4171,6 +4213,10 @@ export function createApiRouter(db: DbClient, env: AppEnv): WebRouter {
       'default_incoterm',
       'fiscal_year_start',
       'date_format',
+      'theme_preset',
+      'theme_accent',
+      'theme_surface',
+      'theme_mode',
     ] as const;
     const changes: AuditChangeDiff[] = [];
     for (const key of settingsFields) {

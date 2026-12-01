@@ -1,11 +1,63 @@
 @import "tailwindcss";
 @custom-variant dark (&:where(.dark, .dark *));
 
+@theme {
+  --color-orange-50: var(--erp-accent-50);
+  --color-orange-100: var(--erp-accent-100);
+  --color-orange-200: var(--erp-accent-200);
+  --color-orange-300: var(--erp-accent-300);
+  --color-orange-400: var(--erp-accent-400);
+  --color-orange-500: var(--erp-accent-500);
+  --color-orange-600: var(--erp-accent-600);
+  --color-orange-700: var(--erp-accent-700);
+  --color-orange-800: var(--erp-accent-800);
+  --color-orange-900: var(--erp-accent-900);
+  --color-orange-950: var(--erp-accent-950);
+
+  --color-zinc-50: var(--erp-surface-50);
+  --color-zinc-100: var(--erp-surface-100);
+  --color-zinc-200: var(--erp-surface-200);
+  --color-zinc-300: var(--erp-surface-300);
+  --color-zinc-400: var(--erp-surface-400);
+  --color-zinc-500: var(--erp-surface-500);
+  --color-zinc-600: var(--erp-surface-600);
+  --color-zinc-700: var(--erp-surface-700);
+  --color-zinc-800: var(--erp-surface-800);
+  --color-zinc-900: var(--erp-surface-900);
+  --color-zinc-950: var(--erp-surface-950);
+}
+
 @layer base {
   :root {
     --font-display: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
     --font-sans: 'DM Sans', system-ui, -apple-system, sans-serif;
     --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+
+    --erp-accent-50: #fff7ed;
+    --erp-accent-100: #ffedd5;
+    --erp-accent-200: #fed7aa;
+    --erp-accent-300: #fdba74;
+    --erp-accent-400: #fb923c;
+    --erp-accent-500: #f97316;
+    --erp-accent-600: #ea580c;
+    --erp-accent-700: #c2410c;
+    --erp-accent-800: #9a3412;
+    --erp-accent-900: #7c2d12;
+    --erp-accent-950: #431407;
+    --erp-accent-hex: #ea580c;
+    --erp-accent-primary: #c2410c;
+
+    --erp-surface-50: #fafafa;
+    --erp-surface-100: #f4f4f5;
+    --erp-surface-200: #e4e4e7;
+    --erp-surface-300: #d4d4d8;
+    --erp-surface-400: #a1a1aa;
+    --erp-surface-500: #71717a;
+    --erp-surface-600: #52525b;
+    --erp-surface-700: #3f3f46;
+    --erp-surface-800: #27272a;
+    --erp-surface-900: #18181b;
+    --erp-surface-950: #09090b;
   }
 
   body {

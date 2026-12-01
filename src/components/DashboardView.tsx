@@ -190,12 +190,18 @@ export function DashboardView({ onNavigate }: DashboardViewProps) {
   const [trendMode, setTrendMode] = useState<TrendChartMode>('revenue');
   const [opsMode, setOpsMode] = useState<OpsChartMode>('projects');
   const [isDark, setIsDark] = useState(false);
+  const [accentHex, setAccentHex] = useState('#ea580c');
 
   useEffect(() => {
-    const checkDark = () => setIsDark(document.documentElement.classList.contains('dark'));
-    checkDark();
-    const obs = new MutationObserver(checkDark);
-    obs.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
+    const syncThemeAttrs = () => {
+      const root = document.documentElement;
+      setIsDark(root.classList.contains('dark'));
+      const cssAccent = getComputedStyle(root).getPropertyValue('--erp-accent-hex').trim();
+      if (cssAccent) setAccentHex(cssAccent);
+    };
+    syncThemeAttrs();
+    const obs = new MutationObserver(syncThemeAttrs);
+    obs.observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'style'] });
     return () => obs.disconnect();
   }, []);
 
@@ -496,8 +502,8 @@ export function DashboardView({ onNavigate }: DashboardViewProps) {
                 <ComposedChart data={revenueTrends} margin={{ top: 10, right: 12, left: 0, bottom: 0 }}>
                   <defs>
                     <linearGradient id="revAreaFill" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="5%" stopColor="#EA580C" stopOpacity={0.22} />
-                      <stop offset="95%" stopColor="#EA580C" stopOpacity={0.01} />
+                      <stop offset="5%" stopColor={accentHex} stopOpacity={0.22} />
+                      <stop offset="95%" stopColor={accentHex} stopOpacity={0.01} />
                     </linearGradient>
                   </defs>
                   <CartesianGrid strokeDasharray="3 3" vertical={false} stroke={gridStroke} />
@@ -528,10 +534,10 @@ export function DashboardView({ onNavigate }: DashboardViewProps) {
                         type="monotone"
                         dataKey="billedRevenue"
                         name="Billed Revenue"
-                        stroke="#EA580C"
+                        stroke={accentHex}
                         strokeWidth={2.5}
                         fill="url(#revAreaFill)"
-                        dot={{ r: 3.5, fill: '#EA580C', strokeWidth: 0 }}
+                        dot={{ r: 3.5, fill: accentHex, strokeWidth: 0 }}
                         activeDot={{ r: 5 }}
                       />
                       <Line
@@ -549,7 +555,7 @@ export function DashboardView({ onNavigate }: DashboardViewProps) {
                       <Bar
                         dataKey="collectedInflow"
                         name="Cash Inflows"
-                        fill="#EA580C"
+                        fill={accentHex}
                         barSize={16}
                         radius={[3, 3, 0, 0]}
                       />
@@ -677,7 +683,7 @@ export function DashboardView({ onNavigate }: DashboardViewProps) {
                               ? '#D97706'
                               : entry.progress >= 70
                                 ? '#16A34A'
-                                : '#EA580C';
+                                : accentHex;
                           return <Cell key={entry.id} fill={fill} />;
                         })}
                       </Bar>
@@ -735,7 +741,7 @@ export function DashboardView({ onNavigate }: DashboardViewProps) {
                     />
                     <Tooltip content={<GuestEventTooltip />} />
                     <Bar dataKey="pending" stackId="guests" fill="#D97706" barSize={28} />
-                    <Bar dataKey="reviewed" stackId="guests" fill="#EA580C" barSize={28} />
+                    <Bar dataKey="reviewed" stackId="guests" fill={accentHex} barSize={28} />
                     <Bar
                       dataKey="converted"
                       stackId="guests"

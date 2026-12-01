@@ -70,6 +70,7 @@ const CrmEmbedFormPage = lazy(() =>
 );
 import { setDefaultCurrency } from './lib/format';
 import { setPdfCompanyContext } from './lib/pdfExport';
+import { applyErpThemeToDocument } from './lib/theme';
 import type {
   EnabledModulesMap,
   GlobalSearchResult,
@@ -235,6 +236,10 @@ export default function App() {
     if (!settings) return;
     setSystemSettings(settings);
     setPdfCompanyContext(settings);
+    const appliedTheme = applyErpThemeToDocument(settings, { applyColorMode: true });
+    if (appliedTheme.darkMode !== undefined) {
+      setDarkMode(appliedTheme.darkMode);
+    }
     if (settings.default_currency) {
       setDefaultCurrency(settings.default_currency);
     }

@@ -73,6 +73,10 @@ export interface SystemSettings {
   default_incoterm: string;
   fiscal_year_start: number;
   date_format: string;
+  theme_preset?: string;
+  theme_accent?: string;
+  theme_surface?: string;
+  theme_mode?: 'light' | 'dark' | 'system';
   updated_at?: string;
 }
 
@@ -1824,6 +1828,21 @@ export interface GlobalSearchResult {
   subTab?: string;
   status?: string;
   amount?: number | null;
+}
+
+export type SearchMatchReason = 'exact' | 'prefix' | 'typo' | 'phonetic' | 'fuzzy' | 'ref';
+
+export interface SearchIndexEntity extends GlobalSearchResult {
+  aliases?: string[];
+}
+
+export interface SearchSuggestion {
+  uid: string;
+  suggestedQuery: string;
+  matchedTerm: string;
+  matchReason: SearchMatchReason;
+  score: number;
+  entity: GlobalSearchResult;
 }
 
 export interface SearchFocusHint {
