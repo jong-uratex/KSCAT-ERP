@@ -125,8 +125,8 @@ export class WebRouter {
       if (contentType.includes('application/json') || contentType === '') {
         try {
           const text = await request.text();
-          if (text.length > 1024 * 1024) {
-            return new Response(JSON.stringify({ error: 'Payload too large.' }), {
+          if (text.length > 10 * 1024 * 1024) {
+            return new Response(JSON.stringify({ error: 'Payload too large (max 10 MB).' }), {
               status: 413,
               headers: { 'Content-Type': 'application/json; charset=utf-8' },
             });

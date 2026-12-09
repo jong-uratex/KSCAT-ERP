@@ -1,14 +1,22 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import {
+  AlertTriangle,
   Boxes,
   Check,
+  Database,
+  Download,
+  FileCode2,
+  FileJson,
+  HardDriveDownload,
   Lock,
   Monitor,
   Moon,
+  PackageCheck,
   Palette,
   Pencil,
   Plug,
   Plus,
+  RefreshCw,
   RotateCcw,
   ScrollText,
   Shield,
@@ -16,10 +24,11 @@ import {
   Sun,
   Trash2,
   Unlock,
+  Upload,
   UserPlus,
   Users,
 } from 'lucide-react';
-import { apiRequest, can } from '../lib/api';
+import { apiRequest, can, getAuthToken, resolveApiUrl } from '../lib/api';
 import { formatDateTime } from '../lib/format';
 import {
   ERP_SURFACE_PALETTES,
@@ -49,7 +58,7 @@ import { StatusText } from './StatusText';
 import { SystemAuditLogView } from './SystemAuditLogView';
 
 const ADMIN_TAB_GUIDES: Record<
-  'users' | 'system' | 'roles' | 'policy' | 'modules' | 'integrations' | 'audit',
+  'users' | 'system' | 'database' | 'roles' | 'policy' | 'modules' | 'integrations' | 'audit',
   { title: string; description: string }
 > = {
   users: {
@@ -59,6 +68,10 @@ const ADMIN_TAB_GUIDES: Record<
   system: {
     title: 'System & Company Settings',
     description: 'Configure organization identity, ERP color theme & appearance, default currency, and workspace-wide preferences.',
+  },
+  database: {
+    title: 'Database Backup, Purge & Northwind Sample Data',
+    description: 'Download full database backups (JSON or SQL), restore from a JSON snapshot, download the official Northwind Traders sample database from GitHub, or safely purge business records.',
   },
   roles: {
     title: 'RBAC Permissions Matrix',
@@ -108,8 +121,49 @@ export function AdminSecurityView({
   const canAuditRead = can(permissions, 'audit', 'read');
 
   const [tab, setTab] = useState<
-    'users' | 'system' | 'roles' | 'policy' | 'modules' | 'integrations' | 'audit'
+    'users' | 'system' | 'database' | 'roles' | 'policy' | 'modules' | 'integrations' | 'audit'
   >(canAdminRead ? 'users' : 'audit');
+
+  // Database maintenance state
+  interface DbSummaryState {
+    dialect: 'sqlite' | 'd1';
+    totalBusinessRecords: number;
+    counts: {
+      thirdParties: number;
+      contacts: number;
+      products: number;
+      warehouses: number;
+      proposals: number;
+      salesOrders: number;
+      purchaseOrders: number;
+      invoices: number;
+      employees: number;
+      projects: number;
+      tickets: number;
+      bankAccounts: number;
+      journalEntries: number;
+      users: number;
+      auditLogs: number;
+    };
+  }
+  const [dbSummary, setDbSummary] = useState<DbSummaryState | null>(null);
+  const [dbLoadingSummary, setDbLoadingSummary] = useState(false);
+  const [downloadingFormat, setDownloadingFormat] = useState<'json' | 'sql' | null>(null);
+  const [restorePreview, setRestorePreview] = useState<{
+    fileName: string;
+    exportedAt: string;
+    totalRows: number;
+    checksumSha256: string;
+    payload: Record<string, unknown>;
+  } | null>(null);
+  const [restoringDb, setRestoringDb] = useState(false);
+  const [northwindReplace, setNorthwindReplace] = useState(true);
+  const [northwindLoading, setNorthwindLoading] = useState(false);
+  const [purgeModalOpen, setPurgeModalOpen] = useState(false);
+  const [purgeConfirmInput, setPurgeConfirmInput] = useState('');
+  const [purgeIncludeAudit, setPurgeIncludeAudit] = useState(false);
+  const [purgeIncludeUsers, setPurgeIncludeUsers] = useState(false);
+  const [purgingDb, setPurgingDb] = useState(false);
 
   // Admin state
   const [users, setUsers] = useState<UserProfile[]>([]);
@@ -231,8 +285,22 @@ export function AdminSecurityView({
     }
   }
 
+  async function loadDbSummary() {
+    if (!canAdminRead) return;
+    setDbLoadingSummary(true);
+    try {
+      const res = await apiRequest<{ summary: DbSummaryState }>('/api/admin/database/summary');
+      setDbSummary(res.summary);
+    } catch {
+      // Keep UI functional even if summary fails temporarily
+    } finally {
+      setDbLoadingSummary(false);
+    }
+  }
+
   useEffect(() => {
     loadAll();
+    loadDbSummary();
     return () => {
       if (savedThemeRef.current) {
         applyErpThemeToDocument(savedThemeRef.current, { applyColorMode: true });
@@ -242,7 +310,7 @@ export function AdminSecurityView({
 
   useEffect(() => {
     if (!focusHint?.subTab) return;
-    const validTabs = ['users', 'system', 'roles', 'policy', 'modules', 'integrations', 'audit'] as const;
+    const validTabs = ['users', 'system', 'database', 'roles', 'policy', 'modules', 'integrations', 'audit'] as const;
     if ((validTabs as readonly string[]).includes(focusHint.subTab)) {
       if (focusHint.subTab === 'audit' && canAuditRead) {
         setTab('audit');
@@ -554,6 +622,157 @@ export function AdminSecurityView({
     }
   }
 
+  async function handleDownloadBackup(format: 'json' | 'sql') {
+    setDownloadingFormat(format);
+    try {
+      const headers: Record<string, string> = {};
+      const token = getAuthToken();
+      if (token) {
+        headers.Authorization = `Bearer ${token}`;
+      }
+      const res = await fetch(resolveApiUrl(`/api/admin/database/backup?format=${format}`), {
+        method: 'GET',
+        headers,
+      });
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        throw new Error((errData as { error?: string }).error || `Backup failed (${res.status})`);
+      }
+      const blob = await res.blob();
+      const stamp = new Date().toISOString().slice(0, 10);
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement('a');
+      anchor.href = url;
+      anchor.download = `kscat-erp-backup-${stamp}.${format}`;
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      URL.revokeObjectURL(url);
+      onNotify(`Database backup downloaded (${format.toUpperCase()}).`);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Unable to download database backup.', 'error');
+    } finally {
+      setDownloadingFormat(null);
+    }
+  }
+
+  async function handleRestoreFileChange(file: File | null) {
+    if (!file) {
+      setRestorePreview(null);
+      return;
+    }
+    if (file.size > 9 * 1024 * 1024) {
+      onNotify('Backup file exceeds the 9 MB upload limit.', 'error');
+      return;
+    }
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text) as Record<string, unknown>;
+      if (parsed.format !== 'kscat-erp-backup-v1' || !parsed.tables || typeof parsed.tables !== 'object') {
+        throw new Error('Selected file is not a valid KSCAT-ERP backup JSON snapshot (kscat-erp-backup-v1).');
+      }
+      setRestorePreview({
+        fileName: file.name,
+        exportedAt: String(parsed.exportedAt ?? 'Unknown'),
+        totalRows: Number(parsed.totalRows ?? 0),
+        checksumSha256: String(parsed.checksumSha256 ?? ''),
+        payload: parsed,
+      });
+    } catch (err) {
+      setRestorePreview(null);
+      onNotify(err instanceof Error ? err.message : 'Unable to read backup file.', 'error');
+    }
+  }
+
+  async function handleConfirmRestore() {
+    if (!restorePreview) return;
+    setRestoringDb(true);
+    try {
+      const res = await apiRequest<{
+        restoredTables: number;
+        restoredRows: number;
+        summary: DbSummaryState;
+      }>('/api/admin/database/restore', {
+        method: 'POST',
+        body: { backup: restorePreview.payload },
+      });
+      setDbSummary(res.summary);
+      setRestorePreview(null);
+      onNotify(`Restored ${res.restoredRows} rows across ${res.restoredTables} tables.`);
+      await Promise.all([onSettingsChanged(), onModulesChanged(), loadAll()]);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Database restore failed.', 'error');
+    } finally {
+      setRestoringDb(false);
+    }
+  }
+
+  async function handleDownloadNorthwindFromGithub() {
+    setNorthwindLoading(true);
+    try {
+      const res = await apiRequest<{
+        sourceUrl: string;
+        imported: {
+          customers: number;
+          suppliers: number;
+          products: number;
+          employees: number;
+          salesOrders: number;
+          invoices: number;
+        };
+        summary: DbSummaryState;
+      }>('/api/admin/database/northwind', {
+        method: 'POST',
+        body: {
+          replaceExisting: northwindReplace,
+        },
+      });
+      setDbSummary(res.summary);
+      onNotify(
+        `Downloaded & imported Northwind DB from GitHub: ${res.imported.customers} customers, ${res.imported.suppliers} suppliers, ${res.imported.products} products, ${res.imported.salesOrders} orders.`
+      );
+      await Promise.all([onSettingsChanged(), loadAll()]);
+    } catch (err) {
+      onNotify(
+        err instanceof Error ? err.message : 'Failed to download Northwind sample database from GitHub.',
+        'error'
+      );
+    } finally {
+      setNorthwindLoading(false);
+    }
+  }
+
+  async function handleConfirmPurgeDatabase(e: FormEvent) {
+    e.preventDefault();
+    if (purgeConfirmInput.trim() !== 'PURGE DATABASE') return;
+    setPurgingDb(true);
+    try {
+      const res = await apiRequest<{
+        purgedTables: number;
+        purgedRows: number;
+        summary: DbSummaryState;
+      }>('/api/admin/database/purge', {
+        method: 'POST',
+        body: {
+          confirmText: purgeConfirmInput.trim(),
+          includeAuditLogs: purgeIncludeAudit,
+          includeUsers: purgeIncludeUsers,
+        },
+      });
+      setDbSummary(res.summary);
+      setPurgeModalOpen(false);
+      setPurgeConfirmInput('');
+      setPurgeIncludeAudit(false);
+      setPurgeIncludeUsers(false);
+      onNotify(`Database purged: cleared ${res.purgedRows} records across ${res.purgedTables} tables.`);
+      await Promise.all([onSettingsChanged(), loadAll()]);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Database purge failed.', 'error');
+    } finally {
+      setPurgingDb(false);
+    }
+  }
+
   const selectedRole = roles.find((r) => r.id === selectedRoleId) ?? roles[0] ?? null;
 
   return (
@@ -591,6 +810,21 @@ export function AdminSecurityView({
               >
                 <Sliders className="w-3.5 h-3.5" />
                 <span>System Settings</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setTab('database');
+                  loadDbSummary();
+                }}
+                className={`px-3 py-1.5 text-xs font-medium rounded-md inline-flex items-center gap-1.5 whitespace-nowrap ${
+                  tab === 'database'
+                    ? 'bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100 shadow-xs'
+                    : 'text-zinc-600 dark:text-zinc-400'
+                }`}
+              >
+                <Database className="w-3.5 h-3.5" />
+                <span>Database</span>
               </button>
               <button
                 type="button"
@@ -1555,7 +1789,353 @@ export function AdminSecurityView({
               </button>
             </div>
           )}
+
+          <div className="pt-5 border-t border-zinc-200 dark:border-zinc-800 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+            <div className="flex items-start gap-2.5">
+              <div className="p-2 rounded-lg bg-zinc-100 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 text-zinc-700 dark:text-zinc-300 shrink-0">
+                <Database className="w-4 h-4" />
+              </div>
+              <div>
+                <h4 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                  Database Backup, Sample Data &amp; Purge
+                </h4>
+                <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
+                  Export full JSON/SQL backups, download the Northwind Traders sample database from GitHub, or purge operational records.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setTab('database');
+                loadDbSummary();
+              }}
+              className="self-start sm:self-center inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-zinc-300 dark:border-zinc-700 text-xs font-medium text-zinc-800 dark:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-zinc-800 shrink-0"
+            >
+              <Database className="w-3.5 h-3.5" />
+              <span>Open Database Tools</span>
+            </button>
+          </div>
         </form>
+      )}
+
+      {/* DATABASE BACKUP, NORTHWIND SAMPLE LOADER & PURGE TAB */}
+      {tab === 'database' && canAdminRead && (
+        <div className="space-y-6">
+          {/* Live Database Footprint */}
+          <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-6 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+              <div>
+                <div className="flex items-center gap-2">
+                  <h3 className="text-base font-semibold text-zinc-900 dark:text-zinc-100">
+                    Database Footprint &amp; Record Counts
+                  </h3>
+                  {dbSummary && (
+                    <span className="px-2 py-0.5 rounded-md text-[11px] font-mono uppercase bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300">
+                      {dbSummary.dialect}
+                    </span>
+                  )}
+                </div>
+                <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
+                  Live operational record counts across ERP modules before taking a backup, importing Northwind data, or purging.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={loadDbSummary}
+                disabled={dbLoadingSummary}
+                className="self-start sm:self-center inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-700 text-xs font-medium text-zinc-700 dark:text-zinc-300 hover:bg-zinc-50 dark:hover:bg-zinc-800 disabled:opacity-60"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${dbLoadingSummary ? 'animate-spin' : ''}`} />
+                <span>Refresh Counts</span>
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+              {[
+                {
+                  label: 'Total Core Records',
+                  value: dbSummary?.totalBusinessRecords ?? 0,
+                  sub: 'Across operational tables',
+                },
+                {
+                  label: 'CRM Parties & Contacts',
+                  value: (dbSummary?.counts.thirdParties ?? 0) + (dbSummary?.counts.contacts ?? 0),
+                  sub: `${dbSummary?.counts.thirdParties ?? 0} companies · ${dbSummary?.counts.contacts ?? 0} contacts`,
+                },
+                {
+                  label: 'Catalog & Warehouses',
+                  value: (dbSummary?.counts.products ?? 0) + (dbSummary?.counts.warehouses ?? 0),
+                  sub: `${dbSummary?.counts.products ?? 0} products · ${dbSummary?.counts.warehouses ?? 0} sites`,
+                },
+                {
+                  label: 'Orders & Invoices',
+                  value:
+                    (dbSummary?.counts.salesOrders ?? 0) +
+                    (dbSummary?.counts.purchaseOrders ?? 0) +
+                    (dbSummary?.counts.invoices ?? 0),
+                  sub: `${dbSummary?.counts.salesOrders ?? 0} SO · ${dbSummary?.counts.invoices ?? 0} inv`,
+                },
+                {
+                  label: 'HR, Projects & Support',
+                  value:
+                    (dbSummary?.counts.employees ?? 0) +
+                    (dbSummary?.counts.projects ?? 0) +
+                    (dbSummary?.counts.tickets ?? 0),
+                  sub: `${dbSummary?.counts.employees ?? 0} staff · ${dbSummary?.counts.projects ?? 0} proj`,
+                },
+                {
+                  label: 'Users & Audit Trail',
+                  value: (dbSummary?.counts.users ?? 0) + (dbSummary?.counts.auditLogs ?? 0),
+                  sub: `${dbSummary?.counts.users ?? 0} users · ${dbSummary?.counts.auditLogs ?? 0} logs`,
+                },
+              ].map((stat) => (
+                <div
+                  key={stat.label}
+                  className="p-3.5 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50/70 dark:bg-zinc-950/50"
+                >
+                  <div className="text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
+                    {stat.label}
+                  </div>
+                  <div className="mt-1 text-xl font-bold font-mono text-zinc-900 dark:text-zinc-100">
+                    {stat.value.toLocaleString()}
+                  </div>
+                  <div className="mt-0.5 text-[11px] text-zinc-500 dark:text-zinc-400 truncate">
+                    {stat.sub}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {/* Load Microsoft Northwind Sample Database Card (Full-Width Reference Layout) */}
+          <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-6 space-y-5">
+            <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
+              <div className="flex items-start gap-3.5">
+                <div className="w-10 h-10 rounded-xl bg-orange-50 dark:bg-orange-950/40 border border-orange-200/70 dark:border-orange-900/50 text-orange-700 dark:text-orange-400 flex items-center justify-center shrink-0">
+                  <PackageCheck className="w-5 h-5" />
+                </div>
+                <div className="max-w-3xl">
+                  <h3 className="text-base font-semibold text-zinc-900 dark:text-zinc-100">
+                    Load Microsoft Northwind Sample Database
+                  </h3>
+                  <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-1 leading-relaxed">
+                    Populates the classic <span className="font-medium text-zinc-700 dark:text-zinc-300">Northwind Traders</span> dataset from Microsoft&apos;s SQL Server Samples repository (Products across 8 categories, Suppliers, Customers, Multi-Month Orders &amp; Invoices, Warehouses, Purchase Orders, Employees, and Shippers) so you can end-to-end test every workflow and analytics report.
+                  </p>
+                </div>
+              </div>
+
+              {canAdminWrite && (
+                <button
+                  type="button"
+                  disabled={northwindLoading}
+                  onClick={handleDownloadNorthwindFromGithub}
+                  className="self-start md:self-center inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-orange-700 hover:bg-orange-800 text-white text-xs font-semibold shrink-0 disabled:opacity-60 shadow-xs"
+                >
+                  <Database className="w-4 h-4 shrink-0" />
+                  <span>
+                    {northwindLoading ? 'Loading Northwind Sample...' : 'Load Northwind Sample'}
+                  </span>
+                </button>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+              <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50/70 dark:bg-zinc-950/50 px-4 py-3">
+                <div className="text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
+                  Catalog &amp; Suppliers
+                </div>
+                <div className="mt-1 text-xs sm:text-[13px] font-semibold font-mono text-zinc-900 dark:text-zinc-100">
+                  77 Northwind SKUs · 29 Vendors · 8 Categories
+                </div>
+              </div>
+              <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50/70 dark:bg-zinc-950/50 px-4 py-3">
+                <div className="text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
+                  Customers &amp; Orders
+                </div>
+                <div className="mt-1 text-xs sm:text-[13px] font-semibold font-mono text-zinc-900 dark:text-zinc-100">
+                  91 Customers · 830 Orders &amp; 809 Invoices
+                </div>
+              </div>
+              <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50/70 dark:bg-zinc-950/50 px-4 py-3">
+                <div className="text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
+                  Fulfillment &amp; ERP
+                </div>
+                <div className="mt-1 text-xs sm:text-[13px] font-semibold font-mono text-zinc-900 dark:text-zinc-100">
+                  3 Shipper Warehouses · 9 Staff · POs &amp; Shipments
+                </div>
+              </div>
+            </div>
+
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 pt-1 text-xs">
+              <label className="inline-flex items-center gap-2 text-zinc-700 dark:text-zinc-300 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={northwindReplace}
+                  onChange={(e) => setNorthwindReplace(e.target.checked)}
+                  disabled={!canAdminWrite}
+                  className="rounded border-zinc-300 text-orange-600"
+                />
+                <span>Clear existing operational business data before loading Northwind</span>
+              </label>
+
+              <a
+                href="https://github.com/microsoft/sql-server-samples/tree/master/samples/databases/northwind-pubs"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-[11px] font-mono text-zinc-500 dark:text-zinc-400 hover:text-orange-700 dark:hover:text-orange-400 hover:underline truncate"
+              >
+                Source: microsoft/sql-server-samples · northwind-pubs/instnwnd.sql
+              </a>
+            </div>
+          </div>
+
+          {/* Backup & Restore Database Card */}
+          <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-6">
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
+              <div className="space-y-4">
+                <div className="flex items-start gap-3">
+                  <div className="p-2.5 rounded-xl bg-orange-50 dark:bg-orange-950/40 border border-orange-200 dark:border-orange-900/50 text-orange-700 dark:text-orange-400 shrink-0">
+                    <HardDriveDownload className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h3 className="text-base font-semibold text-zinc-900 dark:text-zinc-100">
+                      Backup &amp; Restore Database
+                    </h3>
+                    <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
+                      Export a complete snapshot of all ERP modules, chart of accounts, currencies, and settings with SHA-256 verification. Passwords, MFA secrets, and active tokens are automatically redacted from exports.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                  <button
+                    type="button"
+                    disabled={downloadingFormat !== null}
+                    onClick={() => handleDownloadBackup('json')}
+                    className="flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-orange-700 hover:bg-orange-800 text-white text-xs font-medium disabled:opacity-60"
+                  >
+                    <FileJson className="w-4 h-4 shrink-0" />
+                    <span>
+                      {downloadingFormat === 'json' ? 'Exporting JSON...' : 'Download Backup (.json)'}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={downloadingFormat !== null}
+                    onClick={() => handleDownloadBackup('sql')}
+                    className="flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg border border-zinc-300 dark:border-zinc-700 hover:bg-zinc-50 dark:hover:bg-zinc-800 text-zinc-800 dark:text-zinc-100 text-xs font-medium disabled:opacity-60"
+                  >
+                    <FileCode2 className="w-4 h-4 shrink-0" />
+                    <span>
+                      {downloadingFormat === 'sql' ? 'Exporting SQL...' : 'Download SQL Dump (.sql)'}
+                    </span>
+                  </button>
+                </div>
+              </div>
+
+              {canAdminWrite && (
+                <div className="lg:pl-6 lg:border-l border-t lg:border-t-0 pt-4 lg:pt-0 border-zinc-200 dark:border-zinc-800 space-y-3">
+                  <div>
+                    <div className="text-xs font-semibold text-zinc-800 dark:text-zinc-200">
+                      Restore from JSON Backup Snapshot
+                    </div>
+                    <p className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-0.5">
+                      Upload a previously downloaded <span className="font-mono">.json</span> backup file to restore business records and configuration cleanly.
+                    </p>
+                  </div>
+
+                  <label className="flex flex-col items-center justify-center gap-1.5 px-4 py-4 rounded-xl border border-dashed border-zinc-300 dark:border-zinc-700 bg-zinc-50/70 dark:bg-zinc-950/40 hover:border-orange-500 cursor-pointer transition-colors">
+                    <Upload className="w-4 h-4 text-zinc-500" />
+                    <span className="text-xs font-medium text-zinc-700 dark:text-zinc-300">
+                      {restorePreview ? restorePreview.fileName : 'Choose KSCAT-ERP Backup File (.json)'}
+                    </span>
+                    <span className="text-[11px] text-zinc-500">Max file size 9 MB</span>
+                    <input
+                      type="file"
+                      accept=".json,application/json"
+                      className="hidden"
+                      onChange={(e) => {
+                        handleRestoreFileChange(e.target.files?.[0] ?? null);
+                        e.target.value = '';
+                      }}
+                    />
+                  </label>
+
+                  {restorePreview && (
+                    <div className="p-3.5 rounded-xl border border-orange-200 dark:border-orange-900/50 bg-orange-50/60 dark:bg-orange-950/20 space-y-2.5">
+                      <div className="flex items-center justify-between gap-2 text-xs">
+                        <span className="font-semibold text-zinc-900 dark:text-zinc-100 truncate">
+                          {restorePreview.fileName}
+                        </span>
+                        <span className="font-mono text-[11px] text-orange-700 dark:text-orange-400 shrink-0">
+                          {restorePreview.totalRows.toLocaleString()} rows
+                        </span>
+                      </div>
+                      <div className="text-[11px] text-zinc-600 dark:text-zinc-400 space-y-0.5">
+                        <div>Exported: {restorePreview.exportedAt}</div>
+                        {restorePreview.checksumSha256 && (
+                          <div className="font-mono truncate">
+                            SHA-256: {restorePreview.checksumSha256}
+                          </div>
+                        )}
+                      </div>
+                      <div className="flex items-center justify-end gap-2 pt-1">
+                        <button
+                          type="button"
+                          onClick={() => setRestorePreview(null)}
+                          className="px-3 py-1.5 rounded-lg border border-zinc-300 dark:border-zinc-700 text-xs font-medium text-zinc-700 dark:text-zinc-300"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="button"
+                          disabled={restoringDb}
+                          onClick={handleConfirmRestore}
+                          className="px-3.5 py-1.5 rounded-lg bg-orange-700 hover:bg-orange-800 text-white text-xs font-medium disabled:opacity-60"
+                        >
+                          {restoringDb ? 'Restoring Snapshot...' : 'Confirm Restore Snapshot'}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Danger Zone: Purge Whole Database */}
+          {canAdminWrite && (
+            <div className="rounded-xl border border-red-200 dark:border-red-900/60 bg-red-50/40 dark:bg-red-950/15 p-6 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+              <div className="flex items-start gap-3">
+                <div className="p-2.5 rounded-xl bg-red-100 dark:bg-red-950/60 border border-red-200 dark:border-red-900/60 text-red-700 dark:text-red-400 shrink-0">
+                  <AlertTriangle className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-base font-semibold text-red-900 dark:text-red-200">
+                    Danger Zone · Purge Whole Database
+                  </h3>
+                  <p className="text-xs text-red-700/90 dark:text-red-300/80 mt-0.5 max-w-2xl">
+                    Permanently deletes all ERP operational records across CRM, Inventory, Sales, Purchasing, Invoices, Projects, Manufacturing, HR/Payroll, Treasury, and Support, and resets General Ledger account balances to <span className="font-mono">0.00</span>. System settings, RBAC roles, security policy, and your active admin login remain intact.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setPurgeConfirmInput('');
+                  setPurgeIncludeAudit(false);
+                  setPurgeIncludeUsers(false);
+                  setPurgeModalOpen(true);
+                }}
+                className="self-start sm:self-center inline-flex items-center gap-1.5 px-4 py-2.5 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-semibold shrink-0"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Purge Whole Database...</span>
+              </button>
+            </div>
+          )}
+        </div>
       )}
 
       {/* OPTIONAL ERP MODULES MANAGER TAB */}
@@ -2031,6 +2611,101 @@ export function AdminSecurityView({
               className="px-4 py-2 rounded-lg bg-orange-700 hover:bg-orange-800 text-white text-xs font-medium"
             >
               {editingRole ? 'Save Role' : 'Create Role'}
+            </button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Purge Whole Database Safeguard Modal */}
+      <Modal
+        open={purgeModalOpen}
+        onClose={() => {
+          if (!purgingDb) {
+            setPurgeModalOpen(false);
+            setPurgeConfirmInput('');
+          }
+        }}
+        title="Purge Whole Database"
+        subtitle="Irreversible cleanup of operational ERP business records."
+      >
+        <form onSubmit={handleConfirmPurgeDatabase} className="space-y-4">
+          <div className="p-3.5 rounded-xl border border-red-200 dark:border-red-900/60 bg-red-50/70 dark:bg-red-950/30 text-xs text-red-800 dark:text-red-200 space-y-2">
+            <div className="font-semibold flex items-center gap-1.5">
+              <AlertTriangle className="w-4 h-4 shrink-0" />
+              <span>All operational data will be permanently erased.</span>
+            </div>
+            <p className="text-[11px] leading-relaxed">
+              This clears CRM companies &amp; contacts, products &amp; stock, sales/purchase orders, invoices, journal entries, bank accounts, employees, projects, manufacturing, tickets, and CRM web forms, and resets GL balances to zero.
+            </p>
+            <div className="pt-1">
+              <button
+                type="button"
+                disabled={downloadingFormat !== null}
+                onClick={() => handleDownloadBackup('json')}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-red-300 dark:border-red-800 bg-white dark:bg-zinc-900 text-red-800 dark:text-red-200 text-[11px] font-medium hover:bg-red-50 dark:hover:bg-zinc-800"
+              >
+                <FileJson className="w-3.5 h-3.5" />
+                <span>
+                  {downloadingFormat === 'json' ? 'Exporting Backup...' : 'Download JSON Backup First'}
+                </span>
+              </button>
+            </div>
+          </div>
+
+          <div className="space-y-2">
+            <label className="flex items-center gap-2 text-xs text-zinc-700 dark:text-zinc-300 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={purgeIncludeAudit}
+                onChange={(e) => setPurgeIncludeAudit(e.target.checked)}
+                className="rounded border-zinc-300 text-red-600"
+              />
+              <span>Also clear existing System Audit Logs (records a fresh purge event afterward)</span>
+            </label>
+            <label className="flex items-center gap-2 text-xs text-zinc-700 dark:text-zinc-300 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={purgeIncludeUsers}
+                onChange={(e) => setPurgeIncludeUsers(e.target.checked)}
+                className="rounded border-zinc-300 text-red-600"
+              />
+              <span>Also remove other user accounts (keeps your active admin session logged in)</span>
+            </label>
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">
+              Type <span className="font-mono font-bold text-red-600 dark:text-red-400">PURGE DATABASE</span> to confirm
+            </label>
+            <input
+              type="text"
+              required
+              autoComplete="off"
+              value={purgeConfirmInput}
+              onChange={(e) => setPurgeConfirmInput(e.target.value)}
+              placeholder="PURGE DATABASE"
+              className="w-full px-3 py-2 text-sm font-mono rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950"
+            />
+          </div>
+
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              disabled={purgingDb}
+              onClick={() => {
+                setPurgeModalOpen(false);
+                setPurgeConfirmInput('');
+              }}
+              className="px-4 py-2 rounded-lg border border-zinc-300 dark:border-zinc-700 text-xs font-medium"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={purgingDb || purgeConfirmInput.trim() !== 'PURGE DATABASE'}
+              className="px-4 py-2 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-semibold disabled:opacity-50"
+            >
+              {purgingDb ? 'Purging Database...' : 'Confirm Purge Database'}
             </button>
           </div>
         </form>

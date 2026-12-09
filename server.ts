@@ -24,7 +24,7 @@ async function startServer() {
   );
 
   app.set('trust proxy', true);
-  app.use(express.json({ limit: '1mb' }));
+  app.use(express.json({ limit: '10mb' }));
 
   app.use('/api', (req, res, next) => {
     const isPublicFormEndpoint =

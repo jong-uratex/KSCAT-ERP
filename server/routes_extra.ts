@@ -12,6 +12,13 @@ import { hasPermission, type PermissionAction, type PermissionMap, type Permissi
 import type { AuthenticatedRequest } from './routes.ts';
 import { createCurrencyService, round2 } from './services/currencyService.ts';
 import {
+  exportDatabaseBackup,
+  getDatabaseSummary,
+  loadNorthwindSampleDatabase,
+  purgeWholeDatabase,
+  restoreDatabaseFromBackup,
+} from './services/databaseAdminService.ts';
+import {
   rankServerSearchSuggestions,
   type ServerSearchEntity,
   type ServerSearchResult,
@@ -14344,6 +14351,93 @@ END:VEVENT`
 })();`;
 
     res.status(200).text(widgetJs, 'application/javascript; charset=utf-8');
+  });
+
+  // ========================
+  // DATABASE MAINTENANCE: SUMMARY, BACKUP / RESTORE, PURGE & NORTHWIND SAMPLE LOADER
+  // ========================
+  router.get('/admin/database/summary', authenticate, requirePermission('admin', 'read'), async (_req, res) => {
+    const summary = await getDatabaseSummary(db);
+    res.json({ summary });
+  });
+
+  router.get('/admin/database/backup', authenticate, requirePermission('admin', 'read'), async (req: AuthenticatedReq, res) => {
+    const format = String(req.query.format ?? 'json').toLowerCase() === 'sql' ? 'sql' : 'json';
+    const { jsonPayload, sqlDump } = await exportDatabaseBackup(db);
+    const stamp = new Date().toISOString().slice(0, 10);
+
+    await writeAuditLog(db, {
+      userId: req.authUser!.id,
+      userEmail: req.authUser!.email,
+      action: 'EXPORT_DATABASE_BACKUP',
+      module: 'admin',
+      entityRef: `backup-${format}`,
+      details: `Exported full ERP database backup (${format.toUpperCase()}, ${jsonPayload.totalRows} rows)`,
+      ipAddress: getClientIp(req),
+      severity: 'info',
+    });
+
+    if (format === 'sql') {
+      res.setHeader('Content-Disposition', `attachment; filename="kscat-erp-backup-${stamp}.sql"`);
+      res.status(200).text(sqlDump, 'application/sql; charset=utf-8');
+      return;
+    }
+
+    res.setHeader('Content-Disposition', `attachment; filename="kscat-erp-backup-${stamp}.json"`);
+    res.status(200).text(JSON.stringify(jsonPayload, null, 2), 'application/json; charset=utf-8');
+  });
+
+  router.post('/admin/database/purge', authenticate, requirePermission('admin', 'write'), async (req: AuthenticatedReq, res) => {
+    const confirmText = String(req.body?.confirmText ?? '').trim();
+    if (confirmText !== 'PURGE DATABASE') {
+      res.status(400).json({ error: 'Confirmation text must match "PURGE DATABASE" exactly.' });
+      return;
+    }
+
+    const result = await purgeWholeDatabase(db, {
+      actorUserId: req.authUser!.id,
+      actorEmail: req.authUser!.email,
+      ipAddress: getClientIp(req),
+      includeAuditLogs: Boolean(req.body?.includeAuditLogs),
+      includeUsers: Boolean(req.body?.includeUsers),
+    });
+    res.json({ ok: true, ...result });
+  });
+
+  router.post('/admin/database/restore', authenticate, requirePermission('admin', 'write'), async (req: AuthenticatedReq, res) => {
+    try {
+      const backupObj = (
+        req.body?.backup && typeof req.body.backup === 'object' ? req.body.backup : req.body
+      ) as Record<string, unknown>;
+      const result = await restoreDatabaseFromBackup(db, backupObj, {
+        actorUserId: req.authUser!.id,
+        actorEmail: req.authUser!.email,
+        ipAddress: getClientIp(req),
+      });
+      res.json({ ok: true, ...result });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Unable to restore database from backup file.',
+      });
+    }
+  });
+
+  router.post('/admin/database/northwind', authenticate, requirePermission('admin', 'write'), async (req: AuthenticatedReq, res) => {
+    try {
+      const replaceExisting = req.body?.replaceExisting !== false;
+
+      const result = await loadNorthwindSampleDatabase(db, {
+        replaceExisting,
+        actorUserId: req.authUser!.id,
+        actorEmail: req.authUser!.email,
+        ipAddress: getClientIp(req),
+      });
+      res.json({ ok: true, ...result });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Unable to download and load Northwind sample database.',
+      });
+    }
   });
 
   return router;
