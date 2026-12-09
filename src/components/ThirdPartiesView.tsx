@@ -1,6 +1,7 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { Award, Building2, Code2, FileDown, Handshake, Pencil, PhoneCall, Plus, RefreshCw, Search, Trash2, UserPlus, Users } from 'lucide-react';
 import { apiRequest, can } from '../lib/api';
+import { formatDateRangeLabel, matchesDateRange, overlapsDateRange } from '../lib/dateRange';
 import { formatCurrency, formatDate } from '../lib/format';
 import { exportTableToPdf } from '../lib/pdfExport';
 import type {
@@ -15,6 +16,7 @@ import type {
   SearchFocusHint,
   ThirdParty,
 } from '../types/erp';
+import { DateRangeFilterToolbar } from './DateRangeFilterToolbar';
 import { FeatureGuide, ModuleHeader } from './FeatureGuide';
 import { ConfirmDeleteModal, Modal } from './Modal';
 import { StatusText } from './StatusText';
@@ -87,6 +89,8 @@ export function ThirdPartiesView({ permissions, enabledModules, focusHint, onNot
   const [members, setMembers] = useState<MemberItem[]>([]);
   const [partnerships, setPartnerships] = useState<PartnershipItem[]>([]);
   const [webFormsCount, setWebFormsCount] = useState(0);
+  const [dateFrom, setDateFrom] = useState('');
+  const [dateTo, setDateTo] = useState('');
   const [loading, setLoading] = useState(true);
 
   const [createOpen, setCreateOpen] = useState(false);
@@ -469,12 +473,18 @@ export function ThirdPartiesView({ permissions, enabledModules, focusHint, onNot
     }
   }
 
+  const companyCreatedMap = useMemo(
+    () => new Map(thirdParties.map((tp) => [tp.id, tp.created_at])),
+    [thirdParties]
+  );
+
   const filteredParties = thirdParties.filter((tp) => {
     const matchesSearch =
       tp.name.toLowerCase().includes(search.toLowerCase()) ||
       tp.ref.toLowerCase().includes(search.toLowerCase()) ||
       tp.email.toLowerCase().includes(search.toLowerCase());
     if (!matchesSearch) return false;
+    if (!matchesDateRange(tp.created_at, dateFrom, dateTo)) return false;
     if (filterType === 'all') return true;
     if (filterType === 'customer') return tp.party_type === 'customer' || tp.party_type === 'customer_supplier';
     if (filterType === 'supplier') return tp.party_type === 'supplier' || tp.party_type === 'customer_supplier';
@@ -483,9 +493,21 @@ export function ThirdPartiesView({ permissions, enabledModules, focusHint, onNot
 
   const filteredContacts = contacts.filter(
     (c) =>
-      `${c.first_name} ${c.last_name}`.toLowerCase().includes(search.toLowerCase()) ||
-      (c.company_name ?? '').toLowerCase().includes(search.toLowerCase()) ||
-      c.email.toLowerCase().includes(search.toLowerCase())
+      (
+        `${c.first_name} ${c.last_name}`.toLowerCase().includes(search.toLowerCase()) ||
+        (c.company_name ?? '').toLowerCase().includes(search.toLowerCase()) ||
+        c.email.toLowerCase().includes(search.toLowerCase())
+      ) && matchesDateRange(companyCreatedMap.get(c.third_party_id), dateFrom, dateTo)
+  );
+
+  const filteredMembers = useMemo(
+    () => members.filter((m) => overlapsDateRange(m.start_date, m.expiry_date, dateFrom, dateTo)),
+    [members, dateFrom, dateTo]
+  );
+
+  const filteredPartnerships = useMemo(
+    () => partnerships.filter((pt) => overlapsDateRange(pt.start_date, pt.end_date, dateFrom, dateTo)),
+    [partnerships, dateFrom, dateTo]
   );
 
   const parsedDetailSocial = (() => {
@@ -498,6 +520,8 @@ export function ThirdPartiesView({ permissions, enabledModules, focusHint, onNot
 
   function handleExportPdf() {
     const today = new Date().toISOString().slice(0, 10);
+    const hasDateFilter = Boolean(dateFrom || dateTo);
+    const dateMeta = hasDateFilter ? [{ label: 'Date Filter', value: formatDateRangeLabel(dateFrom, dateTo) }] : [];
     if (tab === 'companies') {
       exportTableToPdf({
         title: 'Third Parties & CRM Directory',
@@ -508,6 +532,7 @@ export function ThirdPartiesView({ permissions, enabledModules, focusHint, onNot
         metadata: [
           { label: 'Classification', value: filterType === 'all' ? 'All Types' : filterType.toUpperCase() },
           { label: 'Search Filter', value: search.trim() || 'None' },
+          ...dateMeta,
           { label: 'Records', value: String(filteredParties.length) },
         ],
         columns: [
@@ -529,6 +554,7 @@ export function ThirdPartiesView({ permissions, enabledModules, focusHint, onNot
         moduleLabel: 'CRM & Directory',
         filename: `kscat-contacts-${today}.pdf`,
         orientation: 'landscape',
+        metadata: dateMeta.length > 0 ? dateMeta : undefined,
         columns: [
           { header: 'Full Name', format: (c: ContactPerson) => `${c.first_name} ${c.last_name}${c.is_primary === 1 ? ' (Primary)' : ''}` },
           { header: 'Job Title', key: 'job_title' },
@@ -539,12 +565,13 @@ export function ThirdPartiesView({ permissions, enabledModules, focusHint, onNot
         rows: filteredContacts,
       });
     } else if (tab === 'members') {
-      const totalFees = members.reduce((s, m) => s + (m.subscription_fee || 0), 0);
+      const totalFees = filteredMembers.reduce((s, m) => s + (m.subscription_fee || 0), 0);
       exportTableToPdf({
         title: 'Membership Registry',
         subtitle: 'Active & Historical Subscriptions',
         moduleLabel: 'CRM & Directory',
         filename: `kscat-memberships-${today}.pdf`,
+        metadata: dateMeta.length > 0 ? dateMeta : undefined,
         columns: [
           { header: 'Ref', key: 'ref', width: 22 },
           { header: 'Member', key: 'full_name' },
@@ -554,8 +581,8 @@ export function ThirdPartiesView({ permissions, enabledModules, focusHint, onNot
           { header: 'Annual Fee', align: 'right', format: (m: MemberItem) => formatCurrency(m.subscription_fee) },
           { header: 'Status', format: (m: MemberItem) => m.status.toUpperCase(), width: 20 },
         ],
-        rows: members,
-        footerRow: ['Totals', `${members.length} Members`, '', '', '', formatCurrency(totalFees), ''],
+        rows: filteredMembers,
+        footerRow: ['Totals', `${filteredMembers.length} Members`, '', '', '', formatCurrency(totalFees), ''],
       });
     } else {
       exportTableToPdf({
@@ -563,6 +590,7 @@ export function ThirdPartiesView({ permissions, enabledModules, focusHint, onNot
         subtitle: 'Partner Tiers, Commission Rates & Agreement Terms',
         moduleLabel: 'CRM & Directory',
         filename: `kscat-partnerships-${today}.pdf`,
+        metadata: dateMeta.length > 0 ? dateMeta : undefined,
         columns: [
           { header: 'Ref', key: 'ref', width: 22 },
           { header: 'Partner Organization', key: 'party_name' },
@@ -571,7 +599,7 @@ export function ThirdPartiesView({ permissions, enabledModules, focusHint, onNot
           { header: 'Term', format: (pt: PartnershipItem) => `${formatDate(pt.start_date)} -> ${formatDate(pt.end_date)}` },
           { header: 'Status', format: (pt: PartnershipItem) => pt.status.toUpperCase(), width: 20 },
         ],
-        rows: partnerships,
+        rows: filteredPartnerships,
       });
     }
     onNotify('Directory PDF exported.');
@@ -742,6 +770,44 @@ export function ThirdPartiesView({ permissions, enabledModules, focusHint, onNot
       </div>
 
       <FeatureGuide title={CRM_TAB_GUIDES[tab].title} description={CRM_TAB_GUIDES[tab].description} />
+
+      {tab !== 'forms' && (
+        <DateRangeFilterToolbar
+          scopeLabel={
+            tab === 'companies'
+              ? 'Created Date'
+              : tab === 'contacts'
+                ? 'Account Created'
+                : tab === 'members'
+                  ? 'Membership Window'
+                  : 'Term Overlap'
+          }
+          dateFrom={dateFrom}
+          dateTo={dateTo}
+          onChange={(from, to) => {
+            setDateFrom(from);
+            setDateTo(to);
+          }}
+          filteredCount={
+            tab === 'companies'
+              ? filteredParties.length
+              : tab === 'contacts'
+                ? filteredContacts.length
+                : tab === 'members'
+                  ? filteredMembers.length
+                  : filteredPartnerships.length
+          }
+          totalCount={
+            tab === 'companies'
+              ? thirdParties.length
+              : tab === 'contacts'
+                ? contacts.length
+                : tab === 'members'
+                  ? members.length
+                  : partnerships.length
+          }
+        />
+      )}
 
       {/* Main Content */}
       <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 overflow-hidden">
@@ -935,7 +1001,7 @@ export function ThirdPartiesView({ permissions, enabledModules, focusHint, onNot
                 </tr>
               </thead>
               <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800">
-                {members.map((m) => (
+                {filteredMembers.map((m) => (
                   <tr key={m.id} className="hover:bg-zinc-50 dark:hover:bg-zinc-800/40">
                     <td className="py-3 px-4 font-mono text-xs text-orange-700 dark:text-orange-400">{m.ref}</td>
                     <td className="py-3 px-4">
@@ -984,6 +1050,13 @@ export function ThirdPartiesView({ permissions, enabledModules, focusHint, onNot
                     </td>
                   </tr>
                 ))}
+                {filteredMembers.length === 0 && (
+                  <tr>
+                    <td colSpan={7} className="py-8 text-center text-xs text-zinc-500">
+                      No memberships match the selected date range.
+                    </td>
+                  </tr>
+                )}
               </tbody>
             </table>
           </div>
@@ -1002,7 +1075,7 @@ export function ThirdPartiesView({ permissions, enabledModules, focusHint, onNot
                 </tr>
               </thead>
               <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800">
-                {partnerships.map((pt) => (
+                {filteredPartnerships.map((pt) => (
                   <tr key={pt.id} className="hover:bg-zinc-50 dark:hover:bg-zinc-800/40">
                     <td className="py-3 px-4 font-mono text-xs text-orange-700 dark:text-orange-400">{pt.ref}</td>
                     <td className="py-3 px-4 font-medium text-zinc-900 dark:text-zinc-100">{pt.party_name}</td>
@@ -1040,6 +1113,13 @@ export function ThirdPartiesView({ permissions, enabledModules, focusHint, onNot
                     )}
                   </tr>
                 ))}
+                {filteredPartnerships.length === 0 && (
+                  <tr>
+                    <td colSpan={canWrite || canDelete ? 7 : 6} className="py-8 text-center text-xs text-zinc-500">
+                      No partnerships match the selected date range.
+                    </td>
+                  </tr>
+                )}
               </tbody>
             </table>
           </div>

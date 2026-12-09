@@ -13,6 +13,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { apiRequest } from '../../lib/api';
+import { formatDateRangeLabel, matchesDateRange } from '../../lib/dateRange';
 import { formatCurrency, formatDate } from '../../lib/format';
 import { exportTableToPdf } from '../../lib/pdfExport';
 import type {
@@ -30,6 +31,7 @@ import type {
   ThirdParty,
 } from '../../types/erp';
 import { Modal } from '../Modal';
+import { DateRangeFilterToolbar } from '../DateRangeFilterToolbar';
 import { StatusText } from '../StatusText';
 import { downloadInvoiceStatement, formatMoneyWithCode, parseDocumentLines } from './financeHelpers';
 
@@ -79,6 +81,8 @@ export function FinanceInvoicesSection({
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
   const [projectFilter, setProjectFilter] = useState('all');
+  const [dateFrom, setDateFrom] = useState('');
+  const [dateTo, setDateTo] = useState('');
   const [showRecurring, setShowRecurring] = useState(false);
 
   // Payment modal
@@ -118,12 +122,14 @@ export function FinanceInvoicesSection({
   const [recLineTax, setRecLineTax] = useState('20');
   const [recNotes, setRecNotes] = useState('');
 
+  const modeInvoices = useMemo(() => invoices.filter((i) => i.invoice_type === mode), [invoices, mode]);
+
   const filteredInvoices = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return invoices
-      .filter((i) => i.invoice_type === mode)
+    return modeInvoices
       .filter((i) => (statusFilter === 'all' ? true : i.status === statusFilter))
       .filter((i) => (projectFilter === 'all' ? true : String(i.project_id ?? '') === projectFilter))
+      .filter((i) => matchesDateRange(i.issue_date, dateFrom, dateTo))
       .filter(
         (i) =>
           !q ||
@@ -132,11 +138,14 @@ export function FinanceInvoicesSection({
           (i.project_ref || '').toLowerCase().includes(q) ||
           (i.notes || '').toLowerCase().includes(q)
       );
-  }, [invoices, mode, statusFilter, projectFilter, search]);
+  }, [modeInvoices, statusFilter, projectFilter, dateFrom, dateTo, search]);
 
   const filteredRecurring = useMemo(
-    () => recurringInvoices.filter((r) => r.invoice_type === mode),
-    [recurringInvoices, mode]
+    () =>
+      recurringInvoices
+        .filter((r) => r.invoice_type === mode)
+        .filter((r) => matchesDateRange(r.next_run_date, dateFrom, dateTo)),
+    [recurringInvoices, mode, dateFrom, dateTo]
   );
 
   const aging = mode === 'customer' ? agingSummary.ar : agingSummary.ap;
@@ -424,6 +433,7 @@ export function FinanceInvoicesSection({
       filename: `kscat-${mode}-invoices-${today}.pdf`,
       orientation: 'landscape',
       metadata: [
+        { label: 'Date Range', value: formatDateRangeLabel(dateFrom, dateTo) },
         { label: 'Status Filter', value: statusFilter === 'all' ? 'All Statuses' : statusFilter.toUpperCase() },
         { label: 'Project Filter', value: projectFilter === 'all' ? 'All Projects' : projectFilter },
         { label: 'Base Currency', value: baseCurrencyCode.toUpperCase() },
@@ -584,6 +594,18 @@ export function FinanceInvoicesSection({
           )}
         </div>
       </div>
+
+      <DateRangeFilterToolbar
+        dateFrom={dateFrom}
+        dateTo={dateTo}
+        onChange={(from, to) => {
+          setDateFrom(from);
+          setDateTo(to);
+        }}
+        scopeLabel="Issue Date"
+        filteredCount={filteredInvoices.length}
+        totalCount={modeInvoices.length}
+      />
 
       {/* Optional Recurring Schedules Drawer */}
       {showRecurring && (

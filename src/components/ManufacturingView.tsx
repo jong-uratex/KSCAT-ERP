@@ -1,6 +1,7 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { Cpu, Factory, Layers, Pencil, Play, Plus, Trash2 } from 'lucide-react';
 import { apiRequest, can } from '../lib/api';
+import { matchesDateRange } from '../lib/dateRange';
 import { formatCurrency, formatDate } from '../lib/format';
 import type {
   BomItem,
@@ -10,6 +11,7 @@ import type {
   Warehouse,
   WorkstationItem,
 } from '../types/erp';
+import { DateRangeFilterToolbar } from './DateRangeFilterToolbar';
 import { FeatureGuide, ModuleHeader } from './FeatureGuide';
 import { ConfirmDeleteModal, Modal } from './Modal';
 import { StatusText } from './StatusText';
@@ -48,6 +50,8 @@ export function ManufacturingView({ permissions, onNotify }: ManufacturingViewPr
   const [products, setProducts] = useState<ProductItem[]>([]);
   const [warehouses, setWarehouses] = useState<Warehouse[]>([]);
   const [loading, setLoading] = useState(true);
+  const [dateFrom, setDateFrom] = useState('');
+  const [dateTo, setDateTo] = useState('');
 
   const [moModal, setMoModal] = useState(false);
   const [editingMo, setEditingMo] = useState<ManufacturingOrder | null>(null);
@@ -331,6 +335,11 @@ export function ManufacturingView({ permissions, onNotify }: ManufacturingViewPr
     }
   }
 
+  const filteredOrders = useMemo(
+    () => orders.filter((mo) => matchesDateRange(mo.scheduled_date, dateFrom, dateTo)),
+    [orders, dateFrom, dateTo]
+  );
+
   return (
     <div className="space-y-5">
       <ModuleHeader
@@ -416,6 +425,20 @@ export function ManufacturingView({ permissions, onNotify }: ManufacturingViewPr
         description={MANUFACTURING_TAB_GUIDES[tab].description}
       />
 
+      {tab === 'orders' && (
+        <DateRangeFilterToolbar
+          scopeLabel="Scheduled Date"
+          dateFrom={dateFrom}
+          dateTo={dateTo}
+          onChange={(from, to) => {
+            setDateFrom(from);
+            setDateTo(to);
+          }}
+          filteredCount={filteredOrders.length}
+          totalCount={orders.length}
+        />
+      )}
+
       <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 overflow-hidden">
         {loading ? (
           <div className="p-8 text-center text-sm text-zinc-500">Loading production records...</div>
@@ -434,7 +457,7 @@ export function ManufacturingView({ permissions, onNotify }: ManufacturingViewPr
                 </tr>
               </thead>
               <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800">
-                {orders.map((mo) => (
+                {filteredOrders.map((mo) => (
                   <tr key={mo.id} className="hover:bg-zinc-50 dark:hover:bg-zinc-800/40">
                     <td className="py-3 px-4 font-mono text-xs font-medium text-orange-700 dark:text-orange-400">
                       {mo.ref}
@@ -494,6 +517,13 @@ export function ManufacturingView({ permissions, onNotify }: ManufacturingViewPr
                     </td>
                   </tr>
                 ))}
+                {filteredOrders.length === 0 && (
+                  <tr>
+                    <td colSpan={7} className="py-8 text-center text-xs text-zinc-500">
+                      No manufacturing orders match the selected scheduled date range.
+                    </td>
+                  </tr>
+                )}
               </tbody>
             </table>
           </div>

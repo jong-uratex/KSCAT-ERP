@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
   AlertCircle,
   AlertTriangle,
@@ -12,6 +12,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { apiRequest } from '../../lib/api';
+import { formatDateRangeLabel, overlapsDateRange } from '../../lib/dateRange';
 import { formatCurrency, formatDate } from '../../lib/format';
 import { exportTableToPdf } from '../../lib/pdfExport';
 import type {
@@ -20,6 +21,7 @@ import type {
   FiscalBudgetsPayload,
 } from '../../types/erp';
 import { Modal } from '../Modal';
+import { DateRangeFilterToolbar } from '../DateRangeFilterToolbar';
 import { StatusText } from '../StatusText';
 import { FinanceBudgetVarianceDashboard } from './FinanceBudgetVarianceDashboard';
 import { downloadCsvBlob } from './financeHelpers';
@@ -70,6 +72,8 @@ export function FinanceBudgetsTab({
   const [alertStatus, setAlertStatus] = useState('all');
   const [categoryFilter, setCategoryFilter] = useState('all');
   const [search, setSearch] = useState('');
+  const [dateFrom, setDateFrom] = useState('');
+  const [dateTo, setDateTo] = useState('');
 
   // Create / Edit modal state
   const [budgetModal, setBudgetModal] = useState(false);
@@ -222,6 +226,7 @@ export function FinanceBudgetsTab({
       filename: `kscat-budgets-variance-${today}.pdf`,
       orientation: 'landscape',
       metadata: [
+        { label: 'Date Range', value: formatDateRangeLabel(dateFrom, dateTo) },
         { label: 'Fiscal Period', value: periodLabel },
         { label: 'Alert Status', value: alertStatus === 'all' ? 'All Statuses' : alertStatus },
         { label: 'Category', value: categoryFilter === 'all' ? 'All Categories' : categoryFilter },
@@ -257,10 +262,10 @@ export function FinanceBudgetsTab({
         { header: 'Util %', align: 'right', format: (b: FiscalBudgetItem) => `${b.utilization_pct.toFixed(1)}%` },
         { header: 'Status', format: (b: FiscalBudgetItem) => b.alert_status.replace('_', ' ').toUpperCase(), width: 24 },
       ],
-      rows: payload.budgets,
+      rows: filteredBudgets,
       footerRow: [
         'Totals',
-        `${payload.budgets.length} Budget Lines`,
+        `${filteredBudgets.length} Budget Lines`,
         '',
         '',
         formatCurrency(summary.totalPlanned),
@@ -278,14 +283,23 @@ export function FinanceBudgetsTab({
     setAlertStatus('all');
     setCategoryFilter('all');
     setSearch('');
+    setDateFrom('');
+    setDateTo('');
   }
 
   const summary = payload?.summary;
+  const rawBudgets = payload?.budgets ?? [];
+  const filteredBudgets = useMemo(
+    () => rawBudgets.filter((b) => overlapsDateRange(b.period_start, b.period_end, dateFrom, dateTo)),
+    [rawBudgets, dateFrom, dateTo]
+  );
   const hasFilters =
     fiscalPeriodId !== 'all' ||
     alertStatus !== 'all' ||
     categoryFilter !== 'all' ||
-    Boolean(search.trim());
+    Boolean(search.trim()) ||
+    Boolean(dateFrom) ||
+    Boolean(dateTo);
 
   const expenseAccounts = (payload?.accounts ?? []).filter(
     (a) => a.account_class === 'expense' || a.account_class === 'asset'
@@ -409,7 +423,7 @@ export function FinanceBudgetsTab({
       {/* Recharts Visual Dashboard: Planned Budget vs. Actual Spend with Variance Alerts */}
       {!error && (
         <FinanceBudgetVarianceDashboard
-          budgets={payload?.budgets ?? []}
+          budgets={filteredBudgets}
           loading={loading}
           hasFilters={hasFilters}
           canWrite={canWrite}
@@ -625,6 +639,20 @@ export function FinanceBudgetsTab({
             <option value="on_track">On Track</option>
           </select>
         </div>
+
+        <DateRangeFilterToolbar
+          dateFrom={dateFrom}
+          dateTo={dateTo}
+          onChange={(from, to) => {
+            setDateFrom(from);
+            setDateTo(to);
+          }}
+          scopeLabel="Period Overlap"
+          filteredCount={filteredBudgets.length}
+          totalCount={rawBudgets.length}
+          compact
+          className="pt-2 border-t border-zinc-100 dark:border-zinc-800/80"
+        />
       </div>
 
       {/* Budgets Table */}
@@ -644,13 +672,13 @@ export function FinanceBudgetsTab({
             </tr>
           </thead>
           <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800/80">
-            {!payload || payload.budgets.length === 0 ? (
+            {!payload || filteredBudgets.length === 0 ? (
               <tr>
                 <td colSpan={9} className="px-4 py-10 text-center">
                   <div className="inline-flex flex-col items-center gap-2 text-zinc-500">
                     <span className="text-xs">
                       {hasFilters
-                        ? 'No budgets match the selected fiscal period or alert filters.'
+                        ? 'No budgets match the selected fiscal period, date range, or alert filters.'
                         : 'No fiscal period budgets configured yet. Set your first budget cap to begin variance monitoring.'}
                     </span>
                     {hasFilters ? (
@@ -675,7 +703,7 @@ export function FinanceBudgetsTab({
                 </td>
               </tr>
             ) : (
-              payload.budgets.map((b) => {
+              filteredBudgets.map((b) => {
                 const barWidth = Math.min(100, Math.max(0, b.utilization_pct));
                 const barColor =
                   b.alert_status === 'over_budget'

@@ -1,7 +1,9 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { Award, CheckCircle2, Pencil, Plus, Trash2 } from 'lucide-react';
 import { apiRequest } from '../../lib/api';
+import { overlapsDateRange } from '../../lib/dateRange';
 import type { EmployeeItem, KpiEvaluationItem, KpiMetricItem } from '../../types/erp';
+import { DateRangeFilterToolbar } from '../DateRangeFilterToolbar';
 import { Modal } from '../Modal';
 import { StatusText } from '../StatusText';
 import { computeClientKpiScore, parseKpiMetrics } from './hrHelpers';
@@ -13,6 +15,9 @@ interface HrKpiSectionProps {
   canWrite: boolean;
   canValidate: boolean;
   canDelete: boolean;
+  dateFrom: string;
+  dateTo: string;
+  onDateRangeChange: (dateFrom: string, dateTo: string) => void;
   onRefresh: () => Promise<void>;
   onNotify: (msg: string, type?: 'success' | 'error') => void;
   onPromptDelete: (url: string, label: string, warning?: string) => void;
@@ -31,6 +36,9 @@ export function HrKpiSection({
   canWrite,
   canValidate,
   canDelete,
+  dateFrom,
+  dateTo,
+  onDateRangeChange,
   onRefresh,
   onNotify,
   onPromptDelete,
@@ -57,7 +65,11 @@ export function HrKpiSection({
   }, [employees]);
 
   const periods = Array.from(new Set(kpiEvaluations.map((k) => k.review_period).filter(Boolean))).sort().reverse();
-  const filtered = kpiEvaluations.filter((k) => periodFilter === 'all' || k.review_period === periodFilter);
+  const filtered = kpiEvaluations.filter(
+    (k) =>
+      (periodFilter === 'all' || k.review_period === periodFilter) &&
+      overlapsDateRange(k.period_start, k.period_end, dateFrom, dateTo)
+  );
 
   useEffect(() => {
     if (filtered.length > 0 && (!selectedId || !filtered.some((k) => k.id === selectedId))) {
@@ -230,6 +242,15 @@ export function HrKpiSection({
           </button>
         )}
       </div>
+
+      <DateRangeFilterToolbar
+        scopeLabel="Review Period"
+        dateFrom={dateFrom}
+        dateTo={dateTo}
+        onChange={onDateRangeChange}
+        filteredCount={filtered.length}
+        totalCount={kpiEvaluations.length}
+      />
 
       {/* Scorecards Table */}
       <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 overflow-x-auto">

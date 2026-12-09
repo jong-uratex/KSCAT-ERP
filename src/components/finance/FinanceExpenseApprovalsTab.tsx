@@ -16,6 +16,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { apiRequest } from '../../lib/api';
+import { formatDateRangeLabel, matchesDateRange } from '../../lib/dateRange';
 import { formatCurrency, formatDate, formatDateTime } from '../../lib/format';
 import { exportTableToPdf } from '../../lib/pdfExport';
 import type {
@@ -26,6 +27,7 @@ import type {
   WorkflowNotificationItem,
 } from '../../types/erp';
 import { Modal } from '../Modal';
+import { DateRangeFilterToolbar } from '../DateRangeFilterToolbar';
 import { StatusText } from '../StatusText';
 import { downloadCsvBlob, formatMoneyWithCode } from './financeHelpers';
 
@@ -86,6 +88,8 @@ export function FinanceExpenseApprovalsTab({
   const [statusFilter, setStatusFilter] = useState('all');
   const [deptFilter, setDeptFilter] = useState('all');
   const [search, setSearch] = useState('');
+  const [dateFrom, setDateFrom] = useState('');
+  const [dateTo, setDateTo] = useState('');
   const [showNotifications, setShowNotifications] = useState(true);
 
   // Submit / Edit Expense Modal
@@ -138,6 +142,10 @@ export function FinanceExpenseApprovalsTab({
   const projects = payload?.projects ?? [];
   const departmentHeads = payload?.departmentHeads ?? [];
   const expenses = payload?.expenses ?? [];
+  const filteredExpenses = useMemo(
+    () => expenses.filter((e) => matchesDateRange(e.expense_date, dateFrom, dateTo)),
+    [expenses, dateFrom, dateTo]
+  );
   const notifications = payload?.notifications ?? [];
   const summary = payload?.summary;
 
@@ -332,7 +340,7 @@ export function FinanceExpenseApprovalsTab({
 
   function handleExportPdf() {
     const today = new Date().toISOString().slice(0, 10);
-    const totalBase = expenses.reduce((s, e) => s + (e.base_amount || 0), 0);
+    const totalBase = filteredExpenses.reduce((s, e) => s + (e.base_amount || 0), 0);
     exportTableToPdf({
       title: 'Expense Approval Register',
       subtitle: 'Employee Expense Claims, Department Head Decisions & Reimbursements',
@@ -340,6 +348,7 @@ export function FinanceExpenseApprovalsTab({
       filename: `kscat-expense-approvals-${today}.pdf`,
       orientation: 'landscape',
       metadata: [
+        { label: 'Date Range', value: formatDateRangeLabel(dateFrom, dateTo) },
         { label: 'Status Filter', value: statusFilter === 'all' ? 'All Statuses' : statusFilter.toUpperCase() },
         { label: 'Department', value: deptFilter === 'all' ? 'All Departments' : deptFilter },
         { label: 'Base Currency', value: baseCcy.toUpperCase() },
@@ -361,11 +370,11 @@ export function FinanceExpenseApprovalsTab({
         { header: `Base (${baseCcy})`, align: 'right', format: (e: ExpenseReportItem) => formatCurrency(e.base_amount ?? e.amount) },
         { header: 'Status', format: (e: ExpenseReportItem) => e.status.toUpperCase(), width: 22 },
       ],
-      rows: expenses,
+      rows: filteredExpenses,
       footerRow: [
         'Totals',
         '',
-        `${expenses.length} Claims`,
+        `${filteredExpenses.length} Claims`,
         '',
         '',
         '',
@@ -509,7 +518,7 @@ export function FinanceExpenseApprovalsTab({
           <button
             type="button"
             onClick={handleExportPdf}
-            disabled={expenses.length === 0}
+            disabled={filteredExpenses.length === 0}
             className="inline-flex items-center gap-1.5 h-9 px-3 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-zinc-800 whitespace-nowrap shrink-0 disabled:opacity-50"
           >
             <FileDown className="w-3.5 h-3.5 shrink-0" />
@@ -527,6 +536,18 @@ export function FinanceExpenseApprovalsTab({
           )}
         </div>
       </div>
+
+      <DateRangeFilterToolbar
+        dateFrom={dateFrom}
+        dateTo={dateTo}
+        onChange={(from, to) => {
+          setDateFrom(from);
+          setDateTo(to);
+        }}
+        scopeLabel="Expense Date"
+        filteredCount={filteredExpenses.length}
+        totalCount={expenses.length}
+      />
 
       {/* Automated Notification Triggers Feed */}
       {showNotifications && (
@@ -624,7 +645,7 @@ export function FinanceExpenseApprovalsTab({
               Multi-currency expenses automatically convert to {baseCcy} and feed approved fiscal budgets.
             </p>
           </div>
-          <div className="text-xs font-mono text-zinc-500">{expenses.length} matching records</div>
+          <div className="text-xs font-mono text-zinc-500">{filteredExpenses.length} matching records</div>
         </div>
 
         <div className="overflow-x-auto">
@@ -648,7 +669,7 @@ export function FinanceExpenseApprovalsTab({
                   </td>
                 </tr>
               ) : (
-                expenses.map((exp) => {
+                filteredExpenses.map((exp) => {
                   const ccy = (exp.currency || baseCcy).toUpperCase();
                   const baseAmt = exp.base_amount && exp.base_amount > 0 ? exp.base_amount : exp.amount;
                   const canEditOrSubmit = canWrite && (exp.status === 'draft' || exp.status === 'rejected');

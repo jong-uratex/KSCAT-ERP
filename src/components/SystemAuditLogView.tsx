@@ -5,6 +5,7 @@ import { formatDateTime } from '../lib/format';
 import { exportTableToPdf } from '../lib/pdfExport';
 import type { AuditChangeDiff, AuditLogEntry, PermissionMap } from '../types/erp';
 import { Modal } from './Modal';
+import { DateRangeFilterToolbar } from './DateRangeFilterToolbar';
 import { StatusText } from './StatusText';
 
 interface AuditSummary {
@@ -447,24 +448,6 @@ export function SystemAuditLogView({ permissions, onNotify }: SystemAuditLogView
             <option value="critical">Critical</option>
           </select>
 
-          <input
-            type="date"
-            value={dateFrom}
-            onChange={(e) => setDateFrom(e.target.value)}
-            aria-label="From date"
-            title="Start date (UTC)"
-            className="px-2.5 py-1.5 text-xs font-mono tabular-nums rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-zinc-800 dark:text-zinc-200"
-          />
-
-          <input
-            type="date"
-            value={dateTo}
-            onChange={(e) => setDateTo(e.target.value)}
-            aria-label="To date"
-            title="End date (UTC)"
-            className="px-2.5 py-1.5 text-xs font-mono tabular-nums rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-zinc-800 dark:text-zinc-200"
-          />
-
           <select
             value={limit}
             onChange={(e) => setLimit(Number(e.target.value))}
@@ -531,6 +514,20 @@ export function SystemAuditLogView({ permissions, onNotify }: SystemAuditLogView
             </>
           )}
         </div>
+
+        <DateRangeFilterToolbar
+          dateFrom={dateFrom}
+          dateTo={dateTo}
+          onChange={(from, to) => {
+            setDateFrom(from);
+            setDateTo(to);
+          }}
+          scopeLabel="Event Date"
+          filteredCount={logs.length}
+          totalCount={totalFiltered}
+          compact
+          className="pt-3 border-t border-zinc-100 dark:border-zinc-800"
+        />
       </div>
 
       {/* Chronological Audit Table */}

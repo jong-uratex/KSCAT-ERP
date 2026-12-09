@@ -21,6 +21,7 @@ import {
   UserPlus,
 } from 'lucide-react';
 import { apiRequest } from '../../lib/api';
+import { formatDateRangeLabel, matchesDateRange } from '../../lib/dateRange';
 import { formatDate } from '../../lib/format';
 import { exportTableToPdf } from '../../lib/pdfExport';
 import type {
@@ -30,6 +31,7 @@ import type {
   CrmWebFormField,
   CrmWebSubmission,
 } from '../../types/erp';
+import { DateRangeFilterToolbar } from '../DateRangeFilterToolbar';
 import { ConfirmDeleteModal, Modal } from '../Modal';
 import { FeatureGuide } from '../FeatureGuide';
 import { StatusText } from '../StatusText';
@@ -262,6 +264,8 @@ export function CrmFormBuilderTab({
   const [leadFormFilter, setLeadFormFilter] = useState<string>('all');
   const [leadStatusFilter, setLeadStatusFilter] = useState<'all' | 'new' | 'reviewed' | 'converted' | 'archived'>('all');
   const [leadSearch, setLeadSearch] = useState('');
+  const [dateFrom, setDateFrom] = useState('');
+  const [dateTo, setDateTo] = useState('');
   const [inspectLead, setInspectLead] = useState<CrmWebSubmission | null>(null);
   const [convertingId, setConvertingId] = useState<number | null>(null);
 
@@ -616,6 +620,7 @@ export function CrmFormBuilderTab({
     return submissions.filter((s) => {
       if (activeFormFilter !== 'all' && String(s.form_id) !== activeFormFilter) return false;
       if (leadStatusFilter !== 'all' && s.lead_status !== leadStatusFilter) return false;
+      if (!matchesDateRange(s.created_at, dateFrom, dateTo)) return false;
       if (!q) return true;
       return (
         s.ref.toLowerCase().includes(q) ||
@@ -626,7 +631,7 @@ export function CrmFormBuilderTab({
         (s.form_name || '').toLowerCase().includes(q)
       );
     });
-  }, [submissions, viewMode, selectedForm, leadFormFilter, leadStatusFilter, leadSearch]);
+  }, [submissions, viewMode, selectedForm, leadFormFilter, leadStatusFilter, leadSearch, dateFrom, dateTo]);
 
   const formScopedSubmissionCount = useMemo(
     () => (selectedForm ? submissions.filter((s) => s.form_id === selectedForm.id).length : 0),
@@ -698,6 +703,7 @@ export function CrmFormBuilderTab({
                 : (forms.find((f) => String(f.id) === leadFormFilter)?.name ?? 'Filtered'),
         },
         { label: 'Status Filter', value: leadStatusFilter.toUpperCase() },
+        { label: 'Date Range', value: formatDateRangeLabel(dateFrom, dateTo) },
         { label: 'Leads Exported', value: String(filteredSubmissions.length) },
       ],
       columns: [
@@ -776,11 +782,32 @@ export function CrmFormBuilderTab({
           </div>
         </div>
 
+        <div className="px-4 sm:px-5 py-2.5 border-b border-zinc-200 dark:border-zinc-800 bg-zinc-50/50 dark:bg-zinc-950/30">
+          <DateRangeFilterToolbar
+            compact
+            scopeLabel="Captured Date"
+            dateFrom={dateFrom}
+            dateTo={dateTo}
+            onChange={(from, to) => {
+              setDateFrom(from);
+              setDateTo(to);
+            }}
+            filteredCount={filteredSubmissions.length}
+            totalCount={viewMode === 'editor' && selectedForm ? formScopedSubmissionCount : submissions.length}
+          />
+        </div>
+
         {filteredSubmissions.length === 0 ? (
           <div className="p-12 text-center">
-            <p className="text-sm font-medium text-zinc-800 dark:text-zinc-200">No form submissions yet</p>
+            <p className="text-sm font-medium text-zinc-800 dark:text-zinc-200">
+              {dateFrom || dateTo || leadSearch || leadStatusFilter !== 'all'
+                ? 'No submissions match your active filters'
+                : 'No form submissions yet'}
+            </p>
             <p className="mt-1 text-xs text-zinc-500">
-              Publish your embed code or share the direct link to start receiving leads in CRM.
+              {dateFrom || dateTo || leadSearch || leadStatusFilter !== 'all'
+                ? 'Adjust or clear the date range, status, or search filter to view captured leads.'
+                : 'Publish your embed code or share the direct link to start receiving leads in CRM.'}
             </p>
           </div>
         ) : (

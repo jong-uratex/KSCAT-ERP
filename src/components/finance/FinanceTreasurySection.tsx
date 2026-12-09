@@ -1,10 +1,12 @@
 import { useMemo, useState, type FormEvent } from 'react';
 import { CheckSquare, Download, Landmark, Pencil, Plus, Square, Trash2 } from 'lucide-react';
 import { apiRequest } from '../../lib/api';
+import { matchesDateRange } from '../../lib/dateRange';
 import { formatCurrency, formatDate } from '../../lib/format';
 import type { BankAccount, BankTransaction, SepaBatch } from '../../types/erp';
 import { Modal } from '../Modal';
 import { FeatureGuide } from '../FeatureGuide';
+import { DateRangeFilterToolbar } from '../DateRangeFilterToolbar';
 import { StatusText } from '../StatusText';
 import { downloadCsvBlob } from './financeHelpers';
 
@@ -45,6 +47,8 @@ export function FinanceTreasurySection({
   const [subTab, setSubTab] = useState<'ledger' | 'sepa'>('ledger');
   const [recFilter, setRecFilter] = useState<'all' | 'reconciled' | 'unreconciled'>('all');
   const [acctFilter, setAcctFilter] = useState('all');
+  const [dateFrom, setDateFrom] = useState('');
+  const [dateTo, setDateTo] = useState('');
 
   // Bank Account modal
   const [bankModal, setBankModal] = useState(false);
@@ -101,8 +105,14 @@ export function FinanceTreasurySection({
       .filter((t) => (acctFilter === 'all' ? true : String(t.bank_account_id) === acctFilter))
       .filter((t) =>
         recFilter === 'all' ? true : recFilter === 'reconciled' ? Boolean(t.reconciled) : !t.reconciled
-      );
-  }, [transactions, acctFilter, recFilter]);
+      )
+      .filter((t) => matchesDateRange(t.tx_date, dateFrom, dateTo));
+  }, [transactions, acctFilter, recFilter, dateFrom, dateTo]);
+
+  const filteredSepa = useMemo(
+    () => sepaBatches.filter((b) => matchesDateRange(b.execution_date, dateFrom, dateTo)),
+    [sepaBatches, dateFrom, dateTo]
+  );
 
   function openCreateBank() {
     setEditingBank(null);
@@ -495,6 +505,20 @@ export function FinanceTreasurySection({
                 </select>
               </div>
             </div>
+            <div className="px-5 py-2.5 border-b border-zinc-200 dark:border-zinc-800 bg-zinc-50/40 dark:bg-zinc-950/30">
+              <DateRangeFilterToolbar
+                dateFrom={dateFrom}
+                dateTo={dateTo}
+                onChange={(from, to) => {
+                  setDateFrom(from);
+                  setDateTo(to);
+                }}
+                scopeLabel="Transaction Date"
+                filteredCount={filteredTx.length}
+                totalCount={transactions.length}
+                compact
+              />
+            </div>
             <div className="overflow-x-auto">
               <table className="w-full text-left text-xs">
                 <thead>
@@ -599,6 +623,20 @@ export function FinanceTreasurySection({
         </>
       ) : (
         <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 overflow-hidden">
+          <div className="px-4 py-2.5 border-b border-zinc-200 dark:border-zinc-800">
+            <DateRangeFilterToolbar
+              dateFrom={dateFrom}
+              dateTo={dateTo}
+              onChange={(from, to) => {
+                setDateFrom(from);
+                setDateTo(to);
+              }}
+              scopeLabel="Execution Date"
+              filteredCount={filteredSepa.length}
+              totalCount={sepaBatches.length}
+              compact
+            />
+          </div>
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">
               <thead>
@@ -612,7 +650,7 @@ export function FinanceTreasurySection({
                 </tr>
               </thead>
               <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800">
-                {sepaBatches.map((b) => (
+                {filteredSepa.map((b) => (
                   <tr key={b.id}>
                     <td className="py-3 px-4 font-mono font-medium text-orange-700 dark:text-orange-400">{b.ref}</td>
                     <td className="py-3 px-4">

@@ -16,6 +16,7 @@ import {
   Upload,
 } from 'lucide-react';
 import { apiRequest } from '../../lib/api';
+import { formatDateRangeLabel, matchesDateRange } from '../../lib/dateRange';
 import { formatDate } from '../../lib/format';
 import { exportTableToPdf } from '../../lib/pdfExport';
 import type {
@@ -24,6 +25,7 @@ import type {
   ReconcilableJournalEntry,
 } from '../../types/erp';
 import { Modal } from '../Modal';
+import { DateRangeFilterToolbar } from '../DateRangeFilterToolbar';
 import { StatusText } from '../StatusText';
 import { downloadCsvBlob, formatMoneyWithCode } from './financeHelpers';
 
@@ -189,6 +191,8 @@ export function FinanceBankReconciliation({
   const [bankAccountFilter, setBankAccountFilter] = useState<string>('all');
   const [matchStatus, setMatchStatus] = useState<MatchStatusFilter>('all');
   const [search, setSearch] = useState('');
+  const [dateFrom, setDateFrom] = useState('');
+  const [dateTo, setDateTo] = useState('');
   const [journalScope, setJournalScope] = useState<'unmatched' | 'all'>('unmatched');
   const [journalSearch, setJournalSearch] = useState('');
 
@@ -296,28 +300,35 @@ export function FinanceBankReconciliation({
 
   const currency = activeStatement?.currency || 'USD';
 
+  const filteredLines = useMemo(
+    () => lines.filter((l) => matchesDateRange(l.tx_date, dateFrom, dateTo)),
+    [lines, dateFrom, dateTo]
+  );
+
   const selectedLine = useMemo(() => {
-    if (!lines.length) return null;
+    if (!filteredLines.length) return null;
     if (activeLineId !== null) {
-      const found = lines.find((l) => l.id === activeLineId);
+      const found = filteredLines.find((l) => l.id === activeLineId);
       if (found) return found;
     }
-    return lines.find((l) => l.match_status === 'unmatched') ?? null;
-  }, [lines, activeLineId]);
+    return filteredLines.find((l) => l.match_status === 'unmatched') ?? null;
+  }, [filteredLines, activeLineId]);
 
   const candidateJournals = useMemo(() => {
     const q = journalSearch.trim().toLowerCase();
-    const base = journalEntries.filter((je) => {
-      if (!q) return true;
-      return (
-        je.ref.toLowerCase().includes(q) ||
-        je.description.toLowerCase().includes(q) ||
-        je.journal_code.toLowerCase().includes(q) ||
-        je.source_ref.toLowerCase().includes(q) ||
-        je.debit_account_code.toLowerCase().includes(q) ||
-        je.credit_account_code.toLowerCase().includes(q)
-      );
-    });
+    const base = journalEntries
+      .filter((je) => matchesDateRange(je.entry_date, dateFrom, dateTo))
+      .filter((je) => {
+        if (!q) return true;
+        return (
+          je.ref.toLowerCase().includes(q) ||
+          je.description.toLowerCase().includes(q) ||
+          je.journal_code.toLowerCase().includes(q) ||
+          je.source_ref.toLowerCase().includes(q) ||
+          je.debit_account_code.toLowerCase().includes(q) ||
+          je.credit_account_code.toLowerCase().includes(q)
+        );
+      });
 
     if (!selectedLine) return base;
 
@@ -630,6 +641,7 @@ export function FinanceBankReconciliation({
       metadata: [
         { label: 'Bank Account', value: `${activeStatement.account_ref} (${currency})` },
         { label: 'Period', value: `${formatDate(activeStatement.period_start)} to ${formatDate(activeStatement.period_end)}` },
+        { label: 'Date Filter', value: formatDateRangeLabel(dateFrom, dateTo) },
         { label: 'Statement Status', value: activeStatement.status.toUpperCase() },
         { label: 'Line Filter', value: matchStatus === 'all' ? 'All Lines' : matchStatus.toUpperCase() },
       ],
@@ -648,11 +660,11 @@ export function FinanceBankReconciliation({
         { header: 'Match Status', format: (l: BankStatementLineItem) => l.match_status.toUpperCase(), width: 24 },
         { header: 'Matched Journal', format: (l: BankStatementLineItem) => l.matched_journal_ref || '-', width: 26 },
       ],
-      rows: lines,
+      rows: filteredLines,
       footerRow: [
         'Totals',
         '',
-        `${lines.length} Statement Lines`,
+        `${filteredLines.length} Statement Lines`,
         '',
         formatMoneyWithCode(summary.statementNetFlow, currency),
         `${summary.matchedCount} Matched`,
@@ -925,6 +937,20 @@ export function FinanceBankReconciliation({
             </div>
           </div>
         )}
+
+        <DateRangeFilterToolbar
+          dateFrom={dateFrom}
+          dateTo={dateTo}
+          onChange={(from, to) => {
+            setDateFrom(from);
+            setDateTo(to);
+          }}
+          scopeLabel="Line & Entry Date"
+          filteredCount={filteredLines.length}
+          totalCount={lines.length}
+          compact
+          className="pt-3 border-t border-zinc-100 dark:border-zinc-800"
+        />
       </div>
 
       {/* Main Content States */}
@@ -998,7 +1024,7 @@ export function FinanceBankReconciliation({
                 </p>
               </div>
               <span className="text-xs font-mono tabular-nums text-zinc-500">
-                {lines.length} shown
+                {filteredLines.length} shown
               </span>
             </div>
 
@@ -1014,7 +1040,7 @@ export function FinanceBankReconciliation({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800">
-                  {lines.map((line) => {
+                  {filteredLines.map((line) => {
                     const isSelected = selectedLine?.id === line.id;
                     return (
                       <tr
@@ -1145,7 +1171,7 @@ export function FinanceBankReconciliation({
                       </tr>
                     );
                   })}
-                  {lines.length === 0 && (
+                  {filteredLines.length === 0 && (
                     <tr>
                       <td colSpan={5} className="py-8 text-center text-zinc-500">
                         No statement lines match the active filter.

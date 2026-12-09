@@ -1,8 +1,10 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { CheckCircle2, Pencil, Plus, Trash2 } from 'lucide-react';
 import { apiRequest } from '../../lib/api';
+import { matchesDateRange } from '../../lib/dateRange';
 import { formatDate } from '../../lib/format';
 import type { CandidateItem, EmployeeItem, JobPosting, OnboardingTaskItem } from '../../types/erp';
+import { DateRangeFilterToolbar } from '../DateRangeFilterToolbar';
 import { Modal } from '../Modal';
 import { FeatureGuide } from '../FeatureGuide';
 import { StatusText } from '../StatusText';
@@ -26,6 +28,9 @@ interface HrRecruitmentOnboardingSectionProps {
   canWrite: boolean;
   canValidate: boolean;
   canDelete: boolean;
+  dateFrom: string;
+  dateTo: string;
+  onDateRangeChange: (dateFrom: string, dateTo: string) => void;
   onRefresh: () => Promise<void>;
   onNotify: (msg: string, type?: 'success' | 'error') => void;
   onPromptDelete: (url: string, label: string, warning?: string) => void;
@@ -39,6 +44,9 @@ export function HrRecruitmentOnboardingSection({
   canWrite,
   canValidate,
   canDelete,
+  dateFrom,
+  dateTo,
+  onDateRangeChange,
   onRefresh,
   onNotify,
   onPromptDelete,
@@ -252,7 +260,11 @@ export function HrRecruitmentOnboardingSection({
     }
   }
 
+  const filteredOnboardingTasks = onboardingTasks.filter((t) =>
+    matchesDateRange(t.due_date, dateFrom, dateTo)
+  );
   const completedCount = onboardingTasks.filter((t) => t.status === 'completed').length;
+  const filteredCompletedCount = filteredOnboardingTasks.filter((t) => t.status === 'completed').length;
 
   return (
     <div className="space-y-4">
@@ -321,6 +333,17 @@ export function HrRecruitmentOnboardingSection({
       <FeatureGuide
         title={RECRUITMENT_TAB_GUIDES[subTab].title}
         description={RECRUITMENT_TAB_GUIDES[subTab].description}
+      />
+
+      <DateRangeFilterToolbar
+        scopeLabel={subTab === 'onboarding' ? 'Task Due Date' : 'Recruitment Pipeline'}
+        dateFrom={dateFrom}
+        dateTo={dateTo}
+        onChange={onDateRangeChange}
+        disabled={subTab === 'recruitment'}
+        disabledReason="Job postings and candidate stages are evergreen"
+        filteredCount={subTab === 'onboarding' ? filteredOnboardingTasks.length : undefined}
+        totalCount={subTab === 'onboarding' ? onboardingTasks.length : undefined}
       />
 
       {subTab === 'recruitment' && (
@@ -442,9 +465,9 @@ export function HrRecruitmentOnboardingSection({
       {subTab === 'onboarding' && (
         <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 overflow-x-auto">
           <div className="px-4 py-3 border-b border-zinc-200 dark:border-zinc-800 flex items-center justify-between text-xs">
-            <span className="font-semibold">Pre-Start Digital Paperwork & Day-1 Readiness ({onboardingTasks.length})</span>
+            <span className="font-semibold">Pre-Start Digital Paperwork & Day-1 Readiness ({filteredOnboardingTasks.length})</span>
             <span className="font-mono tabular-nums text-zinc-500">
-              {onboardingTasks.length > 0 ? Math.round((completedCount / onboardingTasks.length) * 100) : 100}% Complete
+              {filteredOnboardingTasks.length > 0 ? Math.round((filteredCompletedCount / filteredOnboardingTasks.length) * 100) : 100}% Complete
             </span>
           </div>
           <table className="w-full text-left text-xs">
@@ -461,7 +484,7 @@ export function HrRecruitmentOnboardingSection({
               </tr>
             </thead>
             <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800">
-              {onboardingTasks.map((task) => (
+              {filteredOnboardingTasks.map((task) => (
                 <tr key={task.id}>
                   <td className="px-4 py-3 font-mono text-orange-700 dark:text-orange-400">{task.ref}</td>
                   <td className="px-4 py-3">
@@ -501,10 +524,12 @@ export function HrRecruitmentOnboardingSection({
                   </td>
                 </tr>
               ))}
-              {onboardingTasks.length === 0 && (
+              {filteredOnboardingTasks.length === 0 && (
                 <tr>
                   <td colSpan={8} className="px-4 py-8 text-center text-zinc-500">
-                    No onboarding checklist tasks created yet.
+                    {dateFrom || dateTo
+                      ? 'No onboarding tasks match the selected due date range.'
+                      : 'No onboarding checklist tasks created yet.'}
                   </td>
                 </tr>
               )}

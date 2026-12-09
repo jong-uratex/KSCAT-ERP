@@ -11,6 +11,7 @@ import type {
 } from '../../types/erp';
 import { Modal } from '../Modal';
 import { FeatureGuide } from '../FeatureGuide';
+import { DateRangeFilterToolbar } from '../DateRangeFilterToolbar';
 import { StatusText } from '../StatusText';
 import { downloadCsvBlob } from './financeHelpers';
 
@@ -433,34 +434,20 @@ export function FinanceGeneralLedgerReport({
           description={GL_MODE_GUIDES[viewMode].description}
         />
 
-        {/* Date, Account Type, Account, Entry Status & Search Filters */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2.5 pt-2 border-t border-zinc-100 dark:border-zinc-800">
-          <div>
-            <label className="block text-[11px] font-medium text-zinc-500 dark:text-zinc-400 mb-1">
-              From Date
-            </label>
-            <input
-              type="date"
-              value={dateFrom}
-              onChange={(e) => setDateFrom(e.target.value)}
-              aria-label="Filter from date"
-              className="w-full h-8 px-2.5 text-xs font-mono tabular-nums rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-950 text-zinc-900 dark:text-zinc-100"
-            />
-          </div>
+        {/* Date Range Quick Presets & Account/Status Filters */}
+        <DateRangeFilterToolbar
+          dateFrom={dateFrom}
+          dateTo={dateTo}
+          onChange={(from, to) => {
+            setDateFrom(from);
+            setDateTo(to);
+          }}
+          scopeLabel="Posting Date"
+          compact
+          className="pt-2 border-t border-zinc-100 dark:border-zinc-800"
+        />
 
-          <div>
-            <label className="block text-[11px] font-medium text-zinc-500 dark:text-zinc-400 mb-1">
-              To Date
-            </label>
-            <input
-              type="date"
-              value={dateTo}
-              onChange={(e) => setDateTo(e.target.value)}
-              aria-label="Filter to date"
-              className="w-full h-8 px-2.5 text-xs font-mono tabular-nums rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-950 text-zinc-900 dark:text-zinc-100"
-            />
-          </div>
-
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 pt-2 border-t border-zinc-100 dark:border-zinc-800">
           <div>
             <label className="block text-[11px] font-medium text-zinc-500 dark:text-zinc-400 mb-1">
               Account Type

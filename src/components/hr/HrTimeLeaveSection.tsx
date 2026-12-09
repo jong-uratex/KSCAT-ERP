@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { LogIn, LogOut, Pencil, Plus, Trash2 } from 'lucide-react';
 import { apiRequest } from '../../lib/api';
+import { matchesDateRange, overlapsDateRange } from '../../lib/dateRange';
 import { formatDate } from '../../lib/format';
 import type {
   AttendanceLogItem,
@@ -10,6 +11,7 @@ import type {
   ShiftScheduleItem,
   TimesheetItem,
 } from '../../types/erp';
+import { DateRangeFilterToolbar } from '../DateRangeFilterToolbar';
 import { Modal } from '../Modal';
 import { FeatureGuide } from '../FeatureGuide';
 import { StatusText } from '../StatusText';
@@ -43,6 +45,9 @@ interface HrTimeLeaveSectionProps {
   canWrite: boolean;
   canValidate: boolean;
   canDelete: boolean;
+  dateFrom: string;
+  dateTo: string;
+  onDateRangeChange: (dateFrom: string, dateTo: string) => void;
   onRefresh: () => Promise<void>;
   onNotify: (msg: string, type?: 'success' | 'error') => void;
   onPromptDelete: (url: string, label: string, warning?: string) => void;
@@ -58,6 +63,9 @@ export function HrTimeLeaveSection({
   canWrite,
   canValidate,
   canDelete,
+  dateFrom,
+  dateTo,
+  onDateRangeChange,
   onRefresh,
   onNotify,
   onPromptDelete,
@@ -373,6 +381,16 @@ export function HrTimeLeaveSection({
     }
   }
 
+  const filteredAttendance = attendanceLogs.filter((a) =>
+    matchesDateRange(a.work_date, dateFrom, dateTo)
+  );
+  const filteredLeaveRequests = leaveRequests.filter((lr) =>
+    overlapsDateRange(lr.start_date, lr.end_date, dateFrom, dateTo)
+  );
+  const filteredTimesheets = timesheets.filter((ts) =>
+    matchesDateRange(ts.work_date, dateFrom, dateTo)
+  );
+
   return (
     <div className="space-y-4">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -449,6 +467,41 @@ export function HrTimeLeaveSection({
         description={TIME_LEAVE_GUIDES[subTab].description}
       />
 
+      <DateRangeFilterToolbar
+        scopeLabel={
+          subTab === 'attendance'
+            ? 'Work Date'
+            : subTab === 'leave'
+              ? 'Leave Period'
+              : subTab === 'timesheets'
+                ? 'Work Date'
+                : 'Shift Schedule'
+        }
+        dateFrom={dateFrom}
+        dateTo={dateTo}
+        onChange={onDateRangeChange}
+        disabled={subTab === 'shifts'}
+        disabledReason="Shift schedules are recurring weekly templates"
+        filteredCount={
+          subTab === 'attendance'
+            ? filteredAttendance.length
+            : subTab === 'leave'
+              ? filteredLeaveRequests.length
+              : subTab === 'timesheets'
+                ? filteredTimesheets.length
+                : undefined
+        }
+        totalCount={
+          subTab === 'attendance'
+            ? attendanceLogs.length
+            : subTab === 'leave'
+              ? leaveRequests.length
+              : subTab === 'timesheets'
+                ? timesheets.length
+                : undefined
+        }
+      />
+
       {subTab === 'attendance' && (
         <div className="space-y-4">
           {canWrite && employees.length > 0 && (
@@ -509,7 +562,7 @@ export function HrTimeLeaveSection({
                 </tr>
               </thead>
               <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800">
-                {attendanceLogs.map((a) => (
+                {filteredAttendance.map((a) => (
                   <tr key={a.id}>
                     <td className="px-4 py-3 font-mono">{formatDate(a.work_date)}</td>
                     <td className="px-4 py-3">
@@ -572,10 +625,12 @@ export function HrTimeLeaveSection({
                     </td>
                   </tr>
                 ))}
-                {attendanceLogs.length === 0 && (
+                {filteredAttendance.length === 0 && (
                   <tr>
                     <td colSpan={8} className="px-4 py-8 text-center text-zinc-500">
-                      No attendance clock logs recorded yet.
+                      {dateFrom || dateTo
+                        ? 'No attendance logs match the selected date range.'
+                        : 'No attendance clock logs recorded yet.'}
                     </td>
                   </tr>
                 )}
@@ -671,7 +726,7 @@ export function HrTimeLeaveSection({
               </tr>
             </thead>
             <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800">
-              {leaveRequests.map((lr) => (
+              {filteredLeaveRequests.map((lr) => (
                 <tr key={lr.id}>
                   <td className="px-4 py-3 font-mono text-orange-700 dark:text-orange-400">{lr.ref}</td>
                   <td className="px-4 py-3">
@@ -733,10 +788,12 @@ export function HrTimeLeaveSection({
                   </td>
                 </tr>
               ))}
-              {leaveRequests.length === 0 && (
+              {filteredLeaveRequests.length === 0 && (
                 <tr>
                   <td colSpan={8} className="px-4 py-8 text-center text-zinc-500">
-                    No leave requests recorded.
+                    {dateFrom || dateTo
+                      ? 'No leave requests overlap the selected date range.'
+                      : 'No leave requests recorded.'}
                   </td>
                 </tr>
               )}
@@ -760,7 +817,7 @@ export function HrTimeLeaveSection({
               </tr>
             </thead>
             <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800">
-              {timesheets.map((ts) => (
+              {filteredTimesheets.map((ts) => (
                 <tr key={ts.id}>
                   <td className="px-4 py-3 font-mono">{formatDate(ts.work_date)}</td>
                   <td className="px-4 py-3 font-medium text-zinc-900 dark:text-zinc-100">{ts.employee_name}</td>
@@ -809,10 +866,12 @@ export function HrTimeLeaveSection({
                   </td>
                 </tr>
               ))}
-              {timesheets.length === 0 && (
+              {filteredTimesheets.length === 0 && (
                 <tr>
                   <td colSpan={7} className="px-4 py-8 text-center text-zinc-500">
-                    No timesheet entries logged.
+                    {dateFrom || dateTo
+                      ? 'No timesheet entries match the selected date range.'
+                      : 'No timesheet entries logged.'}
                   </td>
                 </tr>
               )}

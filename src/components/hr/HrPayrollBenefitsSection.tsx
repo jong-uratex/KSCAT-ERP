@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { Download, Pencil, Play, Plus, Trash2 } from 'lucide-react';
 import { apiRequest } from '../../lib/api';
+import { matchesDateRange } from '../../lib/dateRange';
 import { formatCurrency, formatDate } from '../../lib/format';
 import type {
   BenefitEnrollmentItem,
@@ -10,6 +11,7 @@ import type {
   PayrollRunItem,
   PayslipItem,
 } from '../../types/erp';
+import { DateRangeFilterToolbar } from '../DateRangeFilterToolbar';
 import { Modal } from '../Modal';
 import { FeatureGuide } from '../FeatureGuide';
 import { StatusText } from '../StatusText';
@@ -40,6 +42,9 @@ interface HrPayrollBenefitsSectionProps {
   canWrite: boolean;
   canValidate: boolean;
   canDelete: boolean;
+  dateFrom: string;
+  dateTo: string;
+  onDateRangeChange: (dateFrom: string, dateTo: string) => void;
   onRefresh: () => Promise<void>;
   onNotify: (msg: string, type?: 'success' | 'error') => void;
   onPromptDelete: (url: string, label: string, warning?: string) => void;
@@ -55,6 +60,9 @@ export function HrPayrollBenefitsSection({
   canWrite,
   canValidate,
   canDelete,
+  dateFrom,
+  dateTo,
+  onDateRangeChange,
   onRefresh,
   onNotify,
   onPromptDelete,
@@ -376,6 +384,20 @@ export function HrPayrollBenefitsSection({
     }
   }
 
+  const payrollPayDateMap = new Map(payrollRuns.map((run) => [run.id, run.pay_date]));
+  const filteredPayrollRuns = payrollRuns.filter((run) =>
+    matchesDateRange(run.pay_date, dateFrom, dateTo)
+  );
+  const filteredPayslips = payslips.filter((slip) =>
+    matchesDateRange(payrollPayDateMap.get(slip.payroll_run_id) || `${slip.pay_period}-01`, dateFrom, dateTo)
+  );
+  const filteredEnrollments = benefitEnrollments.filter((enr) =>
+    matchesDateRange(enr.enrollment_date, dateFrom, dateTo)
+  );
+  const filteredExpenses = expenseReports.filter((exp) =>
+    matchesDateRange(exp.expense_date, dateFrom, dateTo)
+  );
+
   return (
     <div className="space-y-4">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -452,12 +474,39 @@ export function HrPayrollBenefitsSection({
         description={PAYROLL_TAB_GUIDES[subTab].description}
       />
 
+      <DateRangeFilterToolbar
+        scopeLabel={
+          subTab === 'payroll'
+            ? 'Pay Date'
+            : subTab === 'benefits'
+              ? 'Enrollment Date'
+              : 'Expense Date'
+        }
+        dateFrom={dateFrom}
+        dateTo={dateTo}
+        onChange={onDateRangeChange}
+        filteredCount={
+          subTab === 'payroll'
+            ? filteredPayslips.length
+            : subTab === 'benefits'
+              ? filteredEnrollments.length
+              : filteredExpenses.length
+        }
+        totalCount={
+          subTab === 'payroll'
+            ? payslips.length
+            : subTab === 'benefits'
+              ? benefitEnrollments.length
+              : expenseReports.length
+        }
+      />
+
       {subTab === 'payroll' && (
         <div className="space-y-5">
           {/* Payroll Runs */}
           <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 overflow-x-auto">
             <div className="px-4 py-3 border-b border-zinc-200 dark:border-zinc-800 text-xs font-semibold">
-              Payroll Batches ({payrollRuns.length})
+              Payroll Batches ({filteredPayrollRuns.length})
             </div>
             <table className="w-full text-left text-xs">
               <thead className="bg-zinc-50 dark:bg-zinc-950 text-zinc-500 border-b border-zinc-200 dark:border-zinc-800">
@@ -474,7 +523,7 @@ export function HrPayrollBenefitsSection({
                 </tr>
               </thead>
               <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800">
-                {payrollRuns.map((run) => (
+                {filteredPayrollRuns.map((run) => (
                   <tr key={run.id}>
                     <td className="px-4 py-3 font-mono text-orange-700 dark:text-orange-400">{run.ref}</td>
                     <td className="px-4 py-3 font-mono">{run.pay_period}</td>
@@ -531,10 +580,12 @@ export function HrPayrollBenefitsSection({
                     </td>
                   </tr>
                 ))}
-                {payrollRuns.length === 0 && (
+                {filteredPayrollRuns.length === 0 && (
                   <tr>
                     <td colSpan={9} className="px-4 py-8 text-center text-zinc-500">
-                      No payroll runs executed yet. Click Run Payroll to generate monthly statements.
+                      {dateFrom || dateTo
+                        ? 'No payroll runs match the selected pay date range.'
+                        : 'No payroll runs executed yet. Click Run Payroll to generate monthly statements.'}
                     </td>
                   </tr>
                 )}
@@ -545,7 +596,7 @@ export function HrPayrollBenefitsSection({
           {/* Individual Payslips */}
           <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 overflow-x-auto">
             <div className="px-4 py-3 border-b border-zinc-200 dark:border-zinc-800 text-xs font-semibold">
-              Employee Payslips & Direct Deposits ({payslips.length})
+              Employee Payslips & Direct Deposits ({filteredPayslips.length})
             </div>
             <table className="w-full text-left text-xs">
               <thead className="bg-zinc-50 dark:bg-zinc-950 text-zinc-500 border-b border-zinc-200 dark:border-zinc-800">
@@ -564,7 +615,7 @@ export function HrPayrollBenefitsSection({
                 </tr>
               </thead>
               <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800">
-                {payslips.map((slip) => (
+                {filteredPayslips.map((slip) => (
                   <tr key={slip.id}>
                     <td className="px-4 py-3 font-mono text-orange-700 dark:text-orange-400">{slip.ref}</td>
                     <td className="px-4 py-3">
@@ -623,10 +674,12 @@ export function HrPayrollBenefitsSection({
                     </td>
                   </tr>
                 ))}
-                {payslips.length === 0 && (
+                {filteredPayslips.length === 0 && (
                   <tr>
                     <td colSpan={11} className="px-4 py-8 text-center text-zinc-500">
-                      No payslips generated yet.
+                      {dateFrom || dateTo
+                        ? 'No payslips match the selected date range.'
+                        : 'No payslips generated yet.'}
                     </td>
                   </tr>
                 )}
@@ -676,7 +729,7 @@ export function HrPayrollBenefitsSection({
 
           <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 overflow-x-auto">
             <div className="px-4 py-3 border-b border-zinc-200 dark:border-zinc-800 text-xs font-semibold">
-              Staff Benefits Enrollments ({benefitEnrollments.length})
+              Staff Benefits Enrollments ({filteredEnrollments.length})
             </div>
             <table className="w-full text-left text-xs">
               <thead className="bg-zinc-50 dark:bg-zinc-950 text-zinc-500 border-b border-zinc-200 dark:border-zinc-800">
@@ -692,7 +745,7 @@ export function HrPayrollBenefitsSection({
                 </tr>
               </thead>
               <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800">
-                {benefitEnrollments.map((enr) => (
+                {filteredEnrollments.map((enr) => (
                   <tr key={enr.id}>
                     <td className="px-4 py-3">
                       <div className="font-medium text-zinc-900 dark:text-zinc-100">{enr.employee_name}</div>
@@ -732,10 +785,12 @@ export function HrPayrollBenefitsSection({
                     </td>
                   </tr>
                 ))}
-                {benefitEnrollments.length === 0 && (
+                {filteredEnrollments.length === 0 && (
                   <tr>
                     <td colSpan={8} className="px-4 py-8 text-center text-zinc-500">
-                      No staff benefit enrollments yet.
+                      {dateFrom || dateTo
+                        ? 'No benefit enrollments match the selected date range.'
+                        : 'No staff benefit enrollments yet.'}
                     </td>
                   </tr>
                 )}
@@ -762,7 +817,7 @@ export function HrPayrollBenefitsSection({
               </tr>
             </thead>
             <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800">
-              {expenseReports.map((exp) => (
+              {filteredExpenses.map((exp) => (
                 <tr key={exp.id}>
                   <td className="px-4 py-3 font-mono text-orange-700 dark:text-orange-400">{exp.ref}</td>
                   <td className="px-4 py-3 font-medium text-zinc-900 dark:text-zinc-100">{exp.employee_name}</td>
@@ -810,10 +865,12 @@ export function HrPayrollBenefitsSection({
                   </td>
                 </tr>
               ))}
-              {expenseReports.length === 0 && (
+              {filteredExpenses.length === 0 && (
                 <tr>
                   <td colSpan={9} className="px-4 py-8 text-center text-zinc-500">
-                    No expense reports submitted.
+                    {dateFrom || dateTo
+                      ? 'No expense reports match the selected date range.'
+                      : 'No expense reports submitted.'}
                   </td>
                 </tr>
               )}

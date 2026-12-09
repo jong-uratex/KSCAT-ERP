@@ -101,6 +101,8 @@ export function HrView({ permissions, currentUserEmail, onNotify }: HrViewProps)
   const [complianceRecords, setComplianceRecords] = useState<HrComplianceItem[]>([]);
   const [analytics, setAnalytics] = useState<HrAnalyticsSummary>(EMPTY_ANALYTICS);
   const [projects, setProjects] = useState<Project[]>([]);
+  const [dateFrom, setDateFrom] = useState('');
+  const [dateTo, setDateTo] = useState('');
   const [loading, setLoading] = useState(true);
 
   const canWrite = can(permissions, 'hr', 'write');
@@ -235,9 +237,16 @@ export function HrView({ permissions, currentUserEmail, onNotify }: HrViewProps)
             <HrStaffSelfServiceSection
               employees={employees}
               payslips={payslips}
+              payrollRuns={payrollRuns}
               currentUserEmail={currentUserEmail}
               canWrite={canWrite}
               canDelete={canDelete}
+              dateFrom={dateFrom}
+              dateTo={dateTo}
+              onDateRangeChange={(from, to) => {
+                setDateFrom(from);
+                setDateTo(to);
+              }}
               onRefresh={loadHr}
               onNotify={onNotify}
               onPromptDelete={promptDelete}
@@ -255,6 +264,12 @@ export function HrView({ permissions, currentUserEmail, onNotify }: HrViewProps)
               canWrite={canWrite}
               canValidate={canValidate}
               canDelete={canDelete}
+              dateFrom={dateFrom}
+              dateTo={dateTo}
+              onDateRangeChange={(from, to) => {
+                setDateFrom(from);
+                setDateTo(to);
+              }}
               onRefresh={loadHr}
               onNotify={onNotify}
               onPromptDelete={promptDelete}
@@ -272,6 +287,12 @@ export function HrView({ permissions, currentUserEmail, onNotify }: HrViewProps)
               canWrite={canWrite}
               canValidate={canValidate}
               canDelete={canDelete}
+              dateFrom={dateFrom}
+              dateTo={dateTo}
+              onDateRangeChange={(from, to) => {
+                setDateFrom(from);
+                setDateTo(to);
+              }}
               onRefresh={loadHr}
               onNotify={onNotify}
               onPromptDelete={promptDelete}
@@ -287,6 +308,12 @@ export function HrView({ permissions, currentUserEmail, onNotify }: HrViewProps)
               canWrite={canWrite}
               canValidate={canValidate}
               canDelete={canDelete}
+              dateFrom={dateFrom}
+              dateTo={dateTo}
+              onDateRangeChange={(from, to) => {
+                setDateFrom(from);
+                setDateTo(to);
+              }}
               onRefresh={loadHr}
               onNotify={onNotify}
               onPromptDelete={promptDelete}
@@ -301,6 +328,12 @@ export function HrView({ permissions, currentUserEmail, onNotify }: HrViewProps)
               canWrite={canWrite}
               canValidate={canValidate}
               canDelete={canDelete}
+              dateFrom={dateFrom}
+              dateTo={dateTo}
+              onDateRangeChange={(from, to) => {
+                setDateFrom(from);
+                setDateTo(to);
+              }}
               onRefresh={loadHr}
               onNotify={onNotify}
               onPromptDelete={promptDelete}
@@ -313,6 +346,12 @@ export function HrView({ permissions, currentUserEmail, onNotify }: HrViewProps)
               complianceRecords={complianceRecords}
               canWrite={canWrite}
               canDelete={canDelete}
+              dateFrom={dateFrom}
+              dateTo={dateTo}
+              onDateRangeChange={(from, to) => {
+                setDateFrom(from);
+                setDateTo(to);
+              }}
               onRefresh={loadHr}
               onNotify={onNotify}
               onPromptDelete={promptDelete}

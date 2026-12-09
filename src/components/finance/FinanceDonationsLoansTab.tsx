@@ -1,9 +1,11 @@
-import { useState, type FormEvent } from 'react';
+import { useMemo, useState, type FormEvent } from 'react';
 import { Pencil, Plus, Trash2 } from 'lucide-react';
 import { apiRequest } from '../../lib/api';
+import { matchesDateRange } from '../../lib/dateRange';
 import { formatCurrency } from '../../lib/format';
 import type { DonationItem, LoanItem } from '../../types/erp';
 import { Modal } from '../Modal';
+import { DateRangeFilterToolbar } from '../DateRangeFilterToolbar';
 import { StatusText } from '../StatusText';
 
 interface FinanceDonationsLoansTabProps {
@@ -27,6 +29,19 @@ export function FinanceDonationsLoansTab({
   onNotify,
   onPromptDelete,
 }: FinanceDonationsLoansTabProps) {
+  const [dateFrom, setDateFrom] = useState('');
+  const [dateTo, setDateTo] = useState('');
+
+  const filteredDonations = useMemo(
+    () => donations.filter((d) => matchesDateRange(d.donation_date, dateFrom, dateTo)),
+    [donations, dateFrom, dateTo]
+  );
+
+  const filteredLoans = useMemo(
+    () => loans.filter((l) => matchesDateRange(l.start_date, dateFrom, dateTo)),
+    [loans, dateFrom, dateTo]
+  );
+
   const [donModal, setDonModal] = useState(false);
   const [editingDon, setEditingDon] = useState<DonationItem | null>(null);
   const [donName, setDonName] = useState('');
@@ -179,6 +194,18 @@ export function FinanceDonationsLoansTab({
 
   return (
     <div className="space-y-5">
+      <DateRangeFilterToolbar
+        dateFrom={dateFrom}
+        dateTo={dateTo}
+        onChange={(from, to) => {
+          setDateFrom(from);
+          setDateTo(to);
+        }}
+        scopeLabel="Grant / Start Date"
+        filteredCount={filteredDonations.length + filteredLoans.length}
+        totalCount={donations.length + loans.length}
+      />
+
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 overflow-hidden">
           <div className="px-5 py-3.5 border-b border-zinc-200 dark:border-zinc-800 flex items-center justify-between gap-2">
@@ -209,7 +236,7 @@ export function FinanceDonationsLoansTab({
                 </tr>
               </thead>
               <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800">
-                {donations.map((d) => (
+                {filteredDonations.map((d) => (
                   <tr key={d.id}>
                     <td className="py-2.5 px-4 font-mono text-orange-700 dark:text-orange-400">{d.ref}</td>
                     <td className="py-2.5 px-4">
@@ -289,7 +316,7 @@ export function FinanceDonationsLoansTab({
                 </tr>
               </thead>
               <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800">
-                {loans.map((l) => (
+                {filteredLoans.map((l) => (
                   <tr key={l.id}>
                     <td className="py-2.5 px-4">
                       <div className="font-mono text-orange-700 dark:text-orange-400 font-medium">{l.ref}</div>

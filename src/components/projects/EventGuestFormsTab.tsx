@@ -19,6 +19,7 @@ import {
   Users,
 } from 'lucide-react';
 import { apiRequest, can } from '../../lib/api';
+import { formatDateRangeLabel, matchesDateRange } from '../../lib/dateRange';
 import { formatDate } from '../../lib/format';
 import { exportTableToPdf } from '../../lib/pdfExport';
 import type {
@@ -29,6 +30,7 @@ import type {
   OrgEvent,
   PermissionMap,
 } from '../../types/erp';
+import { DateRangeFilterToolbar } from '../DateRangeFilterToolbar';
 import { Modal } from '../Modal';
 import { FeatureGuide } from '../FeatureGuide';
 import { StatusText } from '../StatusText';
@@ -141,6 +143,8 @@ export function EventGuestFormsTab({
   // Guest Submissions filters & actions
   const [subSearch, setSubSearch] = useState('');
   const [subStatusFilter, setSubStatusFilter] = useState<string>('all');
+  const [subDateFrom, setSubDateFrom] = useState('');
+  const [subDateTo, setSubDateTo] = useState('');
   const [convertingId, setConvertingId] = useState<number | null>(null);
 
   async function loadGuestForms(preferredId?: number | null) {
@@ -205,6 +209,7 @@ export function EventGuestFormsTab({
     return submissions.filter((s) => {
       if (s.form_id !== activeForm.id) return false;
       if (subStatusFilter !== 'all' && s.lead_status !== subStatusFilter) return false;
+      if (!matchesDateRange(s.submitted_date || s.created_at, subDateFrom, subDateTo)) return false;
       if (!q) return true;
       return (
         s.ref.toLowerCase().includes(q) ||
@@ -218,7 +223,7 @@ export function EventGuestFormsTab({
         s.interest_notes.toLowerCase().includes(q)
       );
     });
-  }, [submissions, activeForm?.id, subSearch, subStatusFilter]);
+  }, [submissions, activeForm?.id, subSearch, subStatusFilter, subDateFrom, subDateTo]);
 
   const allEventSubsCount = useMemo(
     () => (activeForm ? submissions.filter((s) => s.form_id === activeForm.id) : []),
@@ -416,6 +421,7 @@ export function EventGuestFormsTab({
         { label: 'Form Ref', value: activeForm.ref },
         { label: 'Event Dates', value: activeForm.event_date_display },
         { label: 'Lead Filter', value: subStatusFilter === 'all' ? 'All Statuses' : subStatusFilter },
+        { label: 'Date Filter', value: formatDateRangeLabel(subDateFrom, subDateTo) },
       ],
       kpis: [
         { label: 'Total Collected', value: String(allEventSubsCount.length) },
@@ -1259,6 +1265,18 @@ export function EventGuestFormsTab({
                       </button>
                     </div>
                   </div>
+
+                  <DateRangeFilterToolbar
+                    scopeLabel="Visit / Submit Date"
+                    dateFrom={subDateFrom}
+                    dateTo={subDateTo}
+                    onChange={(from, to) => {
+                      setSubDateFrom(from);
+                      setSubDateTo(to);
+                    }}
+                    filteredCount={eventSubmissions.length}
+                    totalCount={allEventSubsCount.length}
+                  />
 
                   {eventSubmissions.length === 0 ? (
                     <div className="py-12 text-center border border-dashed border-zinc-200 dark:border-zinc-800 rounded-lg space-y-2">

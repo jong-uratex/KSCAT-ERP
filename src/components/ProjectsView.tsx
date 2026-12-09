@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { BarChart3, Calendar, CalendarDays, Clock, Download, FileSpreadsheet, FolderKanban, Pencil, Plus, TicketCheck, Trash2, Upload } from 'lucide-react';
 import { apiRequest, can } from '../lib/api';
+import { matchesDateRange, overlapsDateRange } from '../lib/dateRange';
 import { formatCurrency, formatDate } from '../lib/format';
 import type {
   AgendaEvent,
@@ -14,6 +15,7 @@ import type {
   SurveyItem,
   ThirdParty,
 } from '../types/erp';
+import { DateRangeFilterToolbar } from './DateRangeFilterToolbar';
 import { ConfirmDeleteModal, Modal } from './Modal';
 import { FeatureGuide, ModuleHeader } from './FeatureGuide';
 import { StatusText } from './StatusText';
@@ -67,6 +69,8 @@ export function ProjectsView({ permissions, enabledModules, focusHint, onNotify 
   const [guestFormCreateModal, setGuestFormCreateModal] = useState(false);
   const [guestFormRefreshKey, setGuestFormRefreshKey] = useState(0);
   const [selectedProjectId, setSelectedProjectId] = useState<number | null>(null);
+  const [dateFrom, setDateFrom] = useState('');
+  const [dateTo, setDateTo] = useState('');
   const [loading, setLoading] = useState(true);
 
   const [projModal, setProjModal] = useState(false);
@@ -516,8 +520,22 @@ export function ProjectsView({ permissions, enabledModules, focusHint, onNotify 
     }
   }
 
-  const activeProject = projects.find((p) => p.id === selectedProjectId) ?? projects[0] ?? null;
-  const projectTasks = activeProject ? tasks.filter((t) => t.project_id === activeProject.id) : [];
+  const filteredProjects = projects.filter((p) =>
+    overlapsDateRange(p.start_date, p.due_date, dateFrom, dateTo)
+  );
+  const activeProject =
+    filteredProjects.find((p) => p.id === selectedProjectId) ?? filteredProjects[0] ?? null;
+  const projectTasks = activeProject
+    ? tasks.filter(
+        (t) => t.project_id === activeProject.id && matchesDateRange(t.due_date, dateFrom, dateTo)
+      )
+    : [];
+  const filteredAgendaEvents = agendaEvents.filter((ev) =>
+    matchesDateRange(ev.start_at, dateFrom, dateTo)
+  );
+  const filteredOrgEvents = orgEvents.filter((ev) =>
+    matchesDateRange(ev.event_date, dateFrom, dateTo)
+  );
 
   return (
     <div className="space-y-5">
@@ -731,6 +749,32 @@ export function ProjectsView({ permissions, enabledModules, focusHint, onNotify 
         description={PROJECTS_TAB_GUIDES[tab].description}
       />
 
+      {(tab === 'projects' || tab === 'agenda' || tab === 'events') && (
+        <DateRangeFilterToolbar
+          scopeLabel={tab === 'projects' ? 'Project Schedule' : 'Event Date'}
+          dateFrom={dateFrom}
+          dateTo={dateTo}
+          onChange={(from, to) => {
+            setDateFrom(from);
+            setDateTo(to);
+          }}
+          filteredCount={
+            tab === 'projects'
+              ? filteredProjects.length
+              : tab === 'agenda'
+                ? filteredAgendaEvents.length
+                : filteredOrgEvents.length
+          }
+          totalCount={
+            tab === 'projects'
+              ? projects.length
+              : tab === 'agenda'
+                ? agendaEvents.length
+                : orgEvents.length
+          }
+        />
+      )}
+
       {loading ? (
         <div className="p-8 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 text-center text-sm text-zinc-500">
           Loading workspace...
@@ -738,7 +782,7 @@ export function ProjectsView({ permissions, enabledModules, focusHint, onNotify 
       ) : tab === 'projects' ? (
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
           <div className="space-y-3">
-            {projects.map((pr) => {
+            {filteredProjects.map((pr) => {
               const selected = activeProject?.id === pr.id;
               return (
                 <div
@@ -778,6 +822,13 @@ export function ProjectsView({ permissions, enabledModules, focusHint, onNotify 
                 </div>
               );
             })}
+            {filteredProjects.length === 0 && (
+              <div className="p-6 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 text-center text-xs text-zinc-500">
+                {dateFrom || dateTo
+                  ? 'No projects overlap the selected date range.'
+                  : 'No projects created yet.'}
+              </div>
+            )}
           </div>
 
           <div className="lg:col-span-2 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-6">
@@ -842,7 +893,11 @@ export function ProjectsView({ permissions, enabledModules, focusHint, onNotify 
                 </div>
 
                 {projectTasks.length === 0 ? (
-                  <div className="py-10 text-center text-xs text-zinc-500">No tasks added to this project yet.</div>
+                  <div className="py-10 text-center text-xs text-zinc-500">
+                    {dateFrom || dateTo
+                      ? 'No tasks match the selected date range.'
+                      : 'No tasks added to this project yet.'}
+                  </div>
                 ) : (
                   <div className="divide-y divide-zinc-100 dark:divide-zinc-800">
                     {projectTasks.map((t) => (
@@ -940,7 +995,7 @@ export function ProjectsView({ permissions, enabledModules, focusHint, onNotify 
                 </tr>
               </thead>
               <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800">
-                {agendaEvents.map((ev) => (
+                {filteredAgendaEvents.map((ev) => (
                   <tr key={ev.id} className="hover:bg-zinc-50 dark:hover:bg-zinc-800/40">
                     <td className="py-3 px-4 font-mono text-xs text-zinc-500 whitespace-nowrap">
                       {ev.start_at.replace('T', ' ').slice(0, 16)}
@@ -978,13 +1033,22 @@ export function ProjectsView({ permissions, enabledModules, focusHint, onNotify 
                     </td>
                   </tr>
                 ))}
+                {filteredAgendaEvents.length === 0 && (
+                  <tr>
+                    <td colSpan={6} className="py-8 px-4 text-center text-xs text-zinc-500">
+                      {dateFrom || dateTo
+                        ? 'No agenda events match the selected date range.'
+                        : 'No agenda events scheduled.'}
+                    </td>
+                  </tr>
+                )}
               </tbody>
             </table>
           </div>
         </div>
       ) : tab === 'events' ? (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-          {orgEvents.map((ev) => (
+          {filteredOrgEvents.map((ev) => (
             <div
               key={ev.id}
               className="p-5 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 flex flex-col justify-between gap-4"
@@ -1035,6 +1099,13 @@ export function ProjectsView({ permissions, enabledModules, focusHint, onNotify 
               )}
             </div>
           ))}
+          {filteredOrgEvents.length === 0 && (
+            <div className="md:col-span-2 lg:col-span-3 p-8 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 text-center text-xs text-zinc-500">
+              {dateFrom || dateTo
+                ? 'No company events fall within the selected date range.'
+                : 'No company events published yet.'}
+            </div>
+          )}
         </div>
       ) : tab === 'guest_forms' ? (
         <EventGuestFormsTab

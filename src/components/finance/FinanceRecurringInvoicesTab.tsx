@@ -15,6 +15,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { apiRequest } from '../../lib/api';
+import { formatDateRangeLabel, matchesDateRange } from '../../lib/dateRange';
 import { formatCurrency, formatDate } from '../../lib/format';
 import { exportTableToPdf } from '../../lib/pdfExport';
 import type {
@@ -30,6 +31,7 @@ import type {
   ThirdParty,
 } from '../../types/erp';
 import { Modal } from '../Modal';
+import { DateRangeFilterToolbar } from '../DateRangeFilterToolbar';
 import { StatusText } from '../StatusText';
 import {
   downloadCsvBlob,
@@ -101,6 +103,8 @@ export function FinanceRecurringInvoicesTab({
   const [typeFilter, setTypeFilter] = useState<'all' | 'customer' | 'supplier'>('all');
   const [frequencyFilter, setFrequencyFilter] = useState<string>('all');
   const [statusFilter, setStatusFilter] = useState<string>('all');
+  const [dateFrom, setDateFrom] = useState('');
+  const [dateTo, setDateTo] = useState('');
   const [schedulerDate, setSchedulerDate] = useState(() => new Date().toISOString().slice(0, 10));
 
   // Create / Edit Template Modal
@@ -412,7 +416,7 @@ export function FinanceRecurringInvoicesTab({
       ],
       sections: [
         {
-          title: `Recurring Billing Templates (${templates.length})`,
+          title: `Recurring Billing Templates (${filteredTemplates.length})`,
           columns: [
             { header: 'Ref', key: 'ref', width: 22 },
             { header: 'Template Title', key: 'title' },
@@ -423,21 +427,21 @@ export function FinanceRecurringInvoicesTab({
             { header: 'Runs', align: 'right', format: (t: RecurringInvoiceItem) => String(t.occurrences_count ?? 0), width: 14 },
             { header: 'Status', format: (t: RecurringInvoiceItem) => t.status.toUpperCase(), width: 20 },
           ],
-          rows: templates,
+          rows: filteredTemplates,
         },
-        ...(runs.length > 0
+        ...(filteredRuns.length > 0
           ? [
               {
-                title: `Recent Execution Runs (${runs.length})`,
+                title: `Recent Execution Runs (${filteredRuns.length})`,
                 columns: [
                   { header: 'Template Ref', key: 'recurring_ref', width: 24 },
                   { header: 'Generated Invoice', key: 'invoice_ref', width: 26 },
-                  { header: 'Counterparty', format: (r: typeof runs[number]) => r.party_name || '-' },
-                  { header: 'Run Date', format: (r: typeof runs[number]) => formatDate(r.scheduled_date), width: 24 },
+                  { header: 'Counterparty', format: (r: typeof filteredRuns[number]) => r.party_name || '-' },
+                  { header: 'Run Date', format: (r: typeof filteredRuns[number]) => formatDate(r.scheduled_date), width: 24 },
                   { header: 'Trigger', key: 'trigger_mode', width: 24 },
-                  { header: 'Amount', align: 'right' as const, format: (r: typeof runs[number]) => formatMoneyWithCode(r.amount_ttc, r.currency) },
+                  { header: 'Amount', align: 'right' as const, format: (r: typeof filteredRuns[number]) => formatMoneyWithCode(r.amount_ttc, r.currency) },
                 ],
-                rows: runs,
+                rows: filteredRuns,
               },
             ]
           : []),
@@ -451,16 +455,28 @@ export function FinanceRecurringInvoicesTab({
     setTypeFilter('all');
     setFrequencyFilter('all');
     setStatusFilter('all');
+    setDateFrom('');
+    setDateTo('');
   }
 
   const summary = payload?.summary;
-  const templates = payload?.templates ?? [];
-  const runs = payload?.runs ?? [];
+  const rawTemplates = payload?.templates ?? [];
+  const rawRuns = payload?.runs ?? [];
+  const filteredTemplates = useMemo(
+    () => rawTemplates.filter((t) => matchesDateRange(t.next_run_date, dateFrom, dateTo)),
+    [rawTemplates, dateFrom, dateTo]
+  );
+  const filteredRuns = useMemo(
+    () => rawRuns.filter((r) => matchesDateRange(r.scheduled_date || r.executed_at, dateFrom, dateTo)),
+    [rawRuns, dateFrom, dateTo]
+  );
   const hasFilters =
     Boolean(search.trim()) ||
     typeFilter !== 'all' ||
     frequencyFilter !== 'all' ||
-    statusFilter !== 'all';
+    statusFilter !== 'all' ||
+    Boolean(dateFrom) ||
+    Boolean(dateTo);
 
   return (
     <div className="space-y-5">
@@ -694,6 +710,20 @@ export function FinanceRecurringInvoicesTab({
             )}
           </div>
         </div>
+
+        <DateRangeFilterToolbar
+          dateFrom={dateFrom}
+          dateTo={dateTo}
+          onChange={(from, to) => {
+            setDateFrom(from);
+            setDateTo(to);
+          }}
+          scopeLabel="Next Run / Execution Date"
+          filteredCount={filteredTemplates.length}
+          totalCount={rawTemplates.length}
+          compact
+          className="pt-2 border-t border-zinc-100 dark:border-zinc-800/80"
+        />
       </div>
 
       {/* Recurring Templates Table */}
@@ -712,7 +742,7 @@ export function FinanceRecurringInvoicesTab({
             </tr>
           </thead>
           <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800/80">
-            {templates.length === 0 ? (
+            {filteredTemplates.length === 0 ? (
               <tr>
                 <td colSpan={8} className="px-4 py-10 text-center">
                   <div className="inline-flex flex-col items-center gap-2 text-zinc-500">
@@ -743,7 +773,7 @@ export function FinanceRecurringInvoicesTab({
                 </td>
               </tr>
             ) : (
-              templates.map((t) => {
+              filteredTemplates.map((t) => {
                 const lines = parseDocumentLines(t.lines_json);
                 const isDue = Boolean(t.is_due);
                 return (
@@ -893,10 +923,10 @@ export function FinanceRecurringInvoicesTab({
         <div className="px-4 py-3 border-b border-zinc-200 dark:border-zinc-800 flex flex-wrap items-center justify-between gap-2">
           <div>
             <h3 className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
-              Scheduled Billing Run Log ({runs.length})
+              Scheduled Billing Run Log ({filteredRuns.length})
             </h3>
             <p className="text-[11px] text-zinc-500">
-              Complete audit history of automatic scheduler runs and manual template generations.
+              Complete audit history of automatic scheduler runs and manual template generations ({formatDateRangeLabel(dateFrom, dateTo)}).
             </p>
           </div>
           <button
@@ -922,14 +952,14 @@ export function FinanceRecurringInvoicesTab({
               </tr>
             </thead>
             <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800/80">
-              {runs.length === 0 ? (
+              {filteredRuns.length === 0 ? (
                 <tr>
                   <td colSpan={6} className="px-4 py-6 text-center text-zinc-500">
-                    No recurring invoice executions logged yet.
+                    No recurring invoice executions match the selected range.
                   </td>
                 </tr>
               ) : (
-                runs.map((run) => (
+                filteredRuns.map((run) => (
                   <tr key={run.id} className="hover:bg-zinc-50/70 dark:hover:bg-zinc-800/40">
                     <td className="px-4 py-2 font-mono tabular-nums whitespace-nowrap text-zinc-600 dark:text-zinc-400">
                       {formatDate(run.executed_at.slice(0, 10))}

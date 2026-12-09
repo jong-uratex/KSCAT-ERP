@@ -1,9 +1,11 @@
 import { useState, type FormEvent } from 'react';
 import { Download, FileDown, Pencil, Plus, Trash2 } from 'lucide-react';
 import { apiRequest } from '../../lib/api';
+import { formatDateRangeLabel, matchesDateRange } from '../../lib/dateRange';
 import { formatCurrency, formatDate } from '../../lib/format';
 import { exportTableToPdf } from '../../lib/pdfExport';
 import type { HrAnalyticsSummary, HrComplianceItem } from '../../types/erp';
+import { DateRangeFilterToolbar } from '../DateRangeFilterToolbar';
 import { Modal } from '../Modal';
 import { StatusText } from '../StatusText';
 
@@ -12,6 +14,9 @@ interface HrComplianceSectionProps {
   complianceRecords: HrComplianceItem[];
   canWrite: boolean;
   canDelete: boolean;
+  dateFrom: string;
+  dateTo: string;
+  onDateRangeChange: (dateFrom: string, dateTo: string) => void;
   onRefresh: () => Promise<void>;
   onNotify: (msg: string, type?: 'success' | 'error') => void;
   onPromptDelete: (url: string, label: string, warning?: string) => void;
@@ -22,6 +27,9 @@ export function HrComplianceSection({
   complianceRecords,
   canWrite,
   canDelete,
+  dateFrom,
+  dateTo,
+  onDateRangeChange,
   onRefresh,
   onNotify,
   onPromptDelete,
@@ -36,6 +44,10 @@ export function HrComplianceSection({
   const [complianceRate, setComplianceRate] = useState('100');
   const [status, setStatus] = useState<HrComplianceItem['status']>('compliant');
   const [notes, setNotes] = useState('');
+
+  const filteredCompliance = complianceRecords.filter((c) =>
+    matchesDateRange(c.due_date, dateFrom, dateTo)
+  );
 
   function openCreateComp() {
     setEditingComp(null);
@@ -118,6 +130,7 @@ export function HrComplianceSection({
       moduleLabel: 'Human Resources',
       filename: `kscat-hr-compliance-${today}.pdf`,
       orientation: 'portrait',
+      metadata: [{ label: 'Compliance Due Filter', value: formatDateRangeLabel(dateFrom, dateTo) }],
       kpis: [
         { label: 'Active Headcount', value: `${analytics.activeHeadcount} / ${analytics.totalHeadcount}` },
         { label: 'Turnover Rate', value: `${analytics.turnoverRatePct}%` },
@@ -142,7 +155,7 @@ export function HrComplianceSection({
           ],
         },
         {
-          title: `Labor Law & Statutory Compliance Register (${complianceRecords.length})`,
+          title: `Labor Law & Statutory Compliance Register (${filteredCompliance.length})`,
           columns: [
             { header: 'Ref', key: 'ref', width: 20 },
             { header: 'Compliance Item', key: 'title' },
@@ -151,7 +164,7 @@ export function HrComplianceSection({
             { header: 'Rate %', align: 'right', format: (c: HrComplianceItem) => `${c.compliance_rate}%`, width: 18 },
             { header: 'Status', format: (c: HrComplianceItem) => c.status.replace('_', ' ').toUpperCase(), width: 24 },
           ],
-          rows: complianceRecords,
+          rows: filteredCompliance,
         },
       ],
     });
@@ -224,10 +237,19 @@ export function HrComplianceSection({
         </table>
       </div>
 
+      <DateRangeFilterToolbar
+        scopeLabel="Compliance Due Date"
+        dateFrom={dateFrom}
+        dateTo={dateTo}
+        onChange={onDateRangeChange}
+        filteredCount={filteredCompliance.length}
+        totalCount={complianceRecords.length}
+      />
+
       {/* Labor Law & Regulatory Compliance Register */}
       <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 overflow-x-auto">
         <div className="px-4 py-3 border-b border-zinc-200 dark:border-zinc-800 flex flex-wrap items-center justify-between gap-2">
-          <div className="text-xs font-semibold">Labor Law & Statutory Compliance Register ({complianceRecords.length})</div>
+          <div className="text-xs font-semibold">Labor Law & Statutory Compliance Register ({filteredCompliance.length})</div>
           <div className="flex items-center gap-2">
             <button
               type="button"
@@ -272,7 +294,7 @@ export function HrComplianceSection({
             </tr>
           </thead>
           <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800">
-            {complianceRecords.map((c) => (
+            {filteredCompliance.map((c) => (
               <tr key={c.id}>
                 <td className="px-4 py-3 font-mono text-orange-700 dark:text-orange-400">{c.ref}</td>
                 <td className="px-4 py-3">
@@ -303,10 +325,12 @@ export function HrComplianceSection({
                 </td>
               </tr>
             ))}
-            {complianceRecords.length === 0 && (
+            {filteredCompliance.length === 0 && (
               <tr>
                 <td colSpan={9} className="px-4 py-8 text-center text-zinc-500">
-                  No compliance obligations registered yet.
+                  {dateFrom || dateTo
+                    ? 'No compliance obligations match the selected due date range.'
+                    : 'No compliance obligations registered yet.'}
                 </td>
               </tr>
             )}

@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
   ArrowRight,
   CheckCircle2,
@@ -17,6 +17,7 @@ import {
   Wrench,
 } from 'lucide-react';
 import { apiRequest, can } from '../lib/api';
+import { formatDateRangeLabel, matchesDateRange, overlapsDateRange } from '../lib/dateRange';
 import { formatCurrency, formatDate } from '../lib/format';
 import { exportTableToPdf } from '../lib/pdfExport';
 import type {
@@ -36,6 +37,7 @@ import type {
   ThirdParty,
   Warehouse,
 } from '../types/erp';
+import { DateRangeFilterToolbar } from './DateRangeFilterToolbar';
 import { FeatureGuide, ModuleHeader } from './FeatureGuide';
 import { ConfirmDeleteModal, Modal } from './Modal';
 import { StatusText } from './StatusText';
@@ -125,6 +127,8 @@ export function CommerceView({ permissions, enabledModules, focusHint, onNotify 
   const [thirdParties, setThirdParties] = useState<ThirdParty[]>([]);
   const [products, setProducts] = useState<ProductItem[]>([]);
   const [warehouses, setWarehouses] = useState<Warehouse[]>([]);
+  const [dateFrom, setDateFrom] = useState('');
+  const [dateTo, setDateTo] = useState('');
   const [loading, setLoading] = useState(true);
 
   // Proposal / Order Create & Edit Modal
@@ -921,16 +925,63 @@ export function CommerceView({ permissions, enabledModules, focusHint, onNotify 
       : tp.party_type !== 'supplier'
   );
 
+  const filteredOpportunities = useMemo(
+    () => opportunities.filter((o) => matchesDateRange(o.close_date, dateFrom, dateTo)),
+    [opportunities, dateFrom, dateTo]
+  );
+  const filteredProposals = useMemo(
+    () => proposals.filter((p) => matchesDateRange(p.issue_date, dateFrom, dateTo)),
+    [proposals, dateFrom, dateTo]
+  );
+  const filteredSalesOrders = useMemo(
+    () => salesOrders.filter((so) => matchesDateRange(so.order_date, dateFrom, dateTo)),
+    [salesOrders, dateFrom, dateTo]
+  );
+  const filteredContracts = useMemo(
+    () => contracts.filter((c) => overlapsDateRange(c.start_date, c.next_billing_date, dateFrom, dateTo)),
+    [contracts, dateFrom, dateTo]
+  );
+  const filteredShipments = useMemo(
+    () => shipments.filter((sh) => matchesDateRange(sh.ship_date, dateFrom, dateTo)),
+    [shipments, dateFrom, dateTo]
+  );
+  const filteredInterventions = useMemo(
+    () => interventions.filter((iv) => matchesDateRange(iv.scheduled_date, dateFrom, dateTo)),
+    [interventions, dateFrom, dateTo]
+  );
+  const filteredRfqs = useMemo(
+    () => rfqs.filter((r) => matchesDateRange(r.request_date || r.deadline_date, dateFrom, dateTo)),
+    [rfqs, dateFrom, dateTo]
+  );
+  const filteredPurchaseOrders = useMemo(
+    () => purchaseOrders.filter((po) => matchesDateRange(po.order_date, dateFrom, dateTo)),
+    [purchaseOrders, dateFrom, dateTo]
+  );
+
+  const tabCounts: Record<CommerceTab, { filtered: number; total: number; scopeLabel: string }> = {
+    opportunities: { filtered: filteredOpportunities.length, total: opportunities.length, scopeLabel: 'Close Date' },
+    proposals: { filtered: filteredProposals.length, total: proposals.length, scopeLabel: 'Issue Date' },
+    sales_orders: { filtered: filteredSalesOrders.length, total: salesOrders.length, scopeLabel: 'Order Date' },
+    contracts: { filtered: filteredContracts.length, total: contracts.length, scopeLabel: 'Billing Term' },
+    shipments: { filtered: filteredShipments.length, total: shipments.length, scopeLabel: 'Ship Date' },
+    interventions: { filtered: filteredInterventions.length, total: interventions.length, scopeLabel: 'Scheduled Date' },
+    rfqs: { filtered: filteredRfqs.length, total: rfqs.length, scopeLabel: 'Request Date' },
+    purchase_orders: { filtered: filteredPurchaseOrders.length, total: purchaseOrders.length, scopeLabel: 'Order Date' },
+  };
+
   function handleExportPdf() {
     const today = new Date().toISOString().slice(0, 10);
+    const dateMeta =
+      dateFrom || dateTo ? [{ label: 'Date Range', value: formatDateRangeLabel(dateFrom, dateTo) }] : undefined;
     if (tab === 'proposals') {
-      const total = proposals.reduce((s, p) => s + (p.total_ttc || 0), 0);
+      const total = filteredProposals.reduce((s, p) => s + (p.total_ttc || 0), 0);
       exportTableToPdf({
         title: 'Commercial Proposals Register',
         subtitle: 'Customer Quotes, Validity Dates & Signature Status',
         moduleLabel: 'Commerce · Proposals',
         filename: `kscat-proposals-${today}.pdf`,
         orientation: 'landscape',
+        metadata: dateMeta,
         columns: [
           { header: 'Ref', key: 'ref', width: 24 },
           { header: 'Customer', key: 'customer_name' },
@@ -940,17 +991,18 @@ export function CommerceView({ permissions, enabledModules, focusHint, onNotify 
           { header: 'Total (TTC)', align: 'right', format: (p: Proposal) => formatCurrency(p.total_ttc) },
           { header: 'Status', format: (p: Proposal) => p.status.toUpperCase(), width: 20 },
         ],
-        rows: proposals,
-        footerRow: ['Totals', `${proposals.length} Proposals`, '', '', '', formatCurrency(total), ''],
+        rows: filteredProposals,
+        footerRow: ['Totals', `${filteredProposals.length} Proposals`, '', '', '', formatCurrency(total), ''],
       });
     } else if (tab === 'sales_orders') {
-      const total = salesOrders.reduce((s, o) => s + (o.total_ttc || 0), 0);
+      const total = filteredSalesOrders.reduce((s, o) => s + (o.total_ttc || 0), 0);
       exportTableToPdf({
         title: 'Sales Orders Register',
         subtitle: 'Confirmed Customer Orders & Fulfillment Status',
         moduleLabel: 'Commerce · Sales Orders',
         filename: `kscat-sales-orders-${today}.pdf`,
         orientation: 'landscape',
+        metadata: dateMeta,
         columns: [
           { header: 'Ref', key: 'ref', width: 24 },
           { header: 'Customer', key: 'customer_name' },
@@ -959,17 +1011,18 @@ export function CommerceView({ permissions, enabledModules, focusHint, onNotify 
           { header: 'Total (TTC)', align: 'right', format: (o: SalesOrder) => formatCurrency(o.total_ttc) },
           { header: 'Status', format: (o: SalesOrder) => o.status.toUpperCase(), width: 22 },
         ],
-        rows: salesOrders,
-        footerRow: ['Totals', `${salesOrders.length} Orders`, '', '', formatCurrency(total), ''],
+        rows: filteredSalesOrders,
+        footerRow: ['Totals', `${filteredSalesOrders.length} Orders`, '', '', formatCurrency(total), ''],
       });
     } else if (tab === 'purchase_orders') {
-      const total = purchaseOrders.reduce((s, po) => s + (po.total_ttc || 0), 0);
+      const total = filteredPurchaseOrders.reduce((s, po) => s + (po.total_ttc || 0), 0);
       exportTableToPdf({
         title: 'Purchase Orders Register',
         subtitle: 'Supplier Procurement Orders & Receiving Status',
         moduleLabel: 'Commerce · Purchasing',
         filename: `kscat-purchase-orders-${today}.pdf`,
         orientation: 'landscape',
+        metadata: dateMeta,
         columns: [
           { header: 'Ref', key: 'ref', width: 24 },
           { header: 'Supplier', key: 'supplier_name' },
@@ -979,16 +1032,17 @@ export function CommerceView({ permissions, enabledModules, focusHint, onNotify 
           { header: 'Total (TTC)', align: 'right', format: (po: PurchaseOrder) => formatCurrency(po.total_ttc) },
           { header: 'Status', format: (po: PurchaseOrder) => po.status.toUpperCase(), width: 22 },
         ],
-        rows: purchaseOrders,
-        footerRow: ['Totals', `${purchaseOrders.length} POs`, '', '', '', formatCurrency(total), ''],
+        rows: filteredPurchaseOrders,
+        footerRow: ['Totals', `${filteredPurchaseOrders.length} POs`, '', '', '', formatCurrency(total), ''],
       });
     } else if (tab === 'opportunities') {
-      const total = opportunities.reduce((s, o) => s + (o.amount || 0), 0);
+      const total = filteredOpportunities.reduce((s, o) => s + (o.amount || 0), 0);
       exportTableToPdf({
         title: 'Sales Pipeline & Opportunities',
         subtitle: 'Lead Qualification, Expected Value & Close Forecast',
         moduleLabel: 'Commerce · Pipeline',
         filename: `kscat-opportunities-${today}.pdf`,
+        metadata: dateMeta,
         columns: [
           { header: 'Ref', key: 'ref', width: 22 },
           { header: 'Opportunity', key: 'title' },
@@ -998,16 +1052,17 @@ export function CommerceView({ permissions, enabledModules, focusHint, onNotify 
           { header: 'Prob.', align: 'right', format: (o: OpportunityItem) => `${o.probability}%`, width: 16 },
           { header: 'Stage', format: (o: OpportunityItem) => o.stage.toUpperCase(), width: 22 },
         ],
-        rows: opportunities,
-        footerRow: ['Totals', `${opportunities.length} Leads`, '', '', formatCurrency(total), '', ''],
+        rows: filteredOpportunities,
+        footerRow: ['Totals', `${filteredOpportunities.length} Leads`, '', '', formatCurrency(total), '', ''],
       });
     } else if (tab === 'contracts') {
-      const total = contracts.reduce((s, c) => s + (c.recurring_amount || 0), 0);
+      const total = filteredContracts.reduce((s, c) => s + (c.recurring_amount || 0), 0);
       exportTableToPdf({
         title: 'Service & Subscription Contracts',
         subtitle: 'Recurring Commercial Agreements',
         moduleLabel: 'Commerce · Contracts',
         filename: `kscat-contracts-${today}.pdf`,
+        metadata: dateMeta,
         columns: [
           { header: 'Ref', key: 'ref', width: 22 },
           { header: 'Contract Title', key: 'title' },
@@ -1016,8 +1071,8 @@ export function CommerceView({ permissions, enabledModules, focusHint, onNotify 
           { header: 'Amount', align: 'right', format: (c: ContractItem) => formatCurrency(c.recurring_amount) },
           { header: 'Status', format: (c: ContractItem) => c.status.toUpperCase(), width: 20 },
         ],
-        rows: contracts,
-        footerRow: ['Totals', `${contracts.length} Contracts`, '', '', formatCurrency(total), ''],
+        rows: filteredContracts,
+        footerRow: ['Totals', `${filteredContracts.length} Contracts`, '', '', formatCurrency(total), ''],
       });
     } else if (tab === 'shipments') {
       exportTableToPdf({
@@ -1025,6 +1080,7 @@ export function CommerceView({ permissions, enabledModules, focusHint, onNotify 
         subtitle: 'Carrier Tracking & Dispatch Weights',
         moduleLabel: 'Commerce · Shipping',
         filename: `kscat-shipments-${today}.pdf`,
+        metadata: dateMeta,
         columns: [
           { header: 'Ref', key: 'ref', width: 22 },
           { header: 'Sales Order', key: 'order_ref', width: 24 },
@@ -1034,7 +1090,7 @@ export function CommerceView({ permissions, enabledModules, focusHint, onNotify 
           { header: 'Weight (kg)', align: 'right', format: (s: ShipmentItem) => String(s.weight_kg), width: 20 },
           { header: 'Status', format: (s: ShipmentItem) => s.status.replace('_', ' ').toUpperCase(), width: 22 },
         ],
-        rows: shipments,
+        rows: filteredShipments,
       });
     } else if (tab === 'interventions') {
       exportTableToPdf({
@@ -1042,6 +1098,7 @@ export function CommerceView({ permissions, enabledModules, focusHint, onNotify 
         subtitle: 'Scheduled On-Site & Remote Engineering Hours',
         moduleLabel: 'Commerce · Interventions',
         filename: `kscat-interventions-${today}.pdf`,
+        metadata: dateMeta,
         columns: [
           { header: 'Ref', key: 'ref', width: 22 },
           { header: 'Intervention', key: 'title' },
@@ -1051,7 +1108,7 @@ export function CommerceView({ permissions, enabledModules, focusHint, onNotify 
           { header: 'Hours', align: 'right', format: (iv: InterventionItem) => String(iv.duration_hours), width: 16 },
           { header: 'Status', format: (iv: InterventionItem) => iv.status.toUpperCase(), width: 20 },
         ],
-        rows: interventions,
+        rows: filteredInterventions,
       });
     } else {
       exportTableToPdf({
@@ -1059,6 +1116,7 @@ export function CommerceView({ permissions, enabledModules, focusHint, onNotify 
         subtitle: 'Sourcing Quotations & Procurement Deadlines',
         moduleLabel: 'Commerce · RFQs',
         filename: `kscat-supplier-rfqs-${today}.pdf`,
+        metadata: dateMeta,
         columns: [
           { header: 'Ref', key: 'ref', width: 22 },
           { header: 'RFQ Title', key: 'title' },
@@ -1068,7 +1126,7 @@ export function CommerceView({ permissions, enabledModules, focusHint, onNotify 
           { header: 'Estimated Total', align: 'right', format: (r: SupplierRfq) => formatCurrency(r.estimated_total) },
           { header: 'Status', format: (r: SupplierRfq) => r.status.toUpperCase(), width: 20 },
         ],
-        rows: rfqs,
+        rows: filteredRfqs,
       });
     }
     onNotify('Commercial document PDF downloaded.');
@@ -1285,6 +1343,18 @@ export function CommerceView({ permissions, enabledModules, focusHint, onNotify 
         description={COMMERCE_TAB_GUIDES[tab].description}
       />
 
+      <DateRangeFilterToolbar
+        scopeLabel={tabCounts[tab].scopeLabel}
+        dateFrom={dateFrom}
+        dateTo={dateTo}
+        onChange={(from, to) => {
+          setDateFrom(from);
+          setDateTo(to);
+        }}
+        filteredCount={tabCounts[tab].filtered}
+        totalCount={tabCounts[tab].total}
+      />
+
       <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 overflow-hidden">
         {loading ? (
           <div className="p-8 text-center text-sm text-zinc-500">Loading commercial records...</div>
@@ -1303,7 +1373,7 @@ export function CommerceView({ permissions, enabledModules, focusHint, onNotify 
                 </tr>
               </thead>
               <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800">
-                {opportunities.map((opp) => (
+                {filteredOpportunities.map((opp) => (
                   <tr key={opp.id} className="hover:bg-zinc-50 dark:hover:bg-zinc-800/40">
                     <td className="py-3 px-4 font-mono text-xs font-medium text-orange-700 dark:text-orange-400">
                       {opp.ref}
@@ -1389,7 +1459,7 @@ export function CommerceView({ permissions, enabledModules, focusHint, onNotify 
                 </tr>
               </thead>
               <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800">
-                {proposals.map((pr) => (
+                {filteredProposals.map((pr) => (
                   <tr key={pr.id} className="hover:bg-zinc-50 dark:hover:bg-zinc-800/40">
                     <td className="py-3 px-4 font-mono text-xs font-medium text-orange-700 dark:text-orange-400">
                       {pr.ref}
@@ -1489,7 +1559,7 @@ export function CommerceView({ permissions, enabledModules, focusHint, onNotify 
                 </tr>
               </thead>
               <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800">
-                {salesOrders.map((so) => (
+                {filteredSalesOrders.map((so) => (
                   <tr key={so.id} className="hover:bg-zinc-50 dark:hover:bg-zinc-800/40">
                     <td className="py-3 px-4 font-mono text-xs font-medium text-orange-700 dark:text-orange-400">
                       {so.ref}
@@ -1590,7 +1660,7 @@ export function CommerceView({ permissions, enabledModules, focusHint, onNotify 
                 </tr>
               </thead>
               <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800">
-                {contracts.map((c) => (
+                {filteredContracts.map((c) => (
                   <tr key={c.id} className="hover:bg-zinc-50 dark:hover:bg-zinc-800/40">
                     <td className="py-3 px-4 font-mono text-xs font-medium text-orange-700 dark:text-orange-400">
                       {c.ref}
@@ -1662,7 +1732,7 @@ export function CommerceView({ permissions, enabledModules, focusHint, onNotify 
                 </tr>
               </thead>
               <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800">
-                {shipments.map((sh) => (
+                {filteredShipments.map((sh) => (
                   <tr key={sh.id} className="hover:bg-zinc-50 dark:hover:bg-zinc-800/40">
                     <td className="py-3 px-4 font-mono text-xs font-medium text-orange-700 dark:text-orange-400">
                       {sh.ref}
@@ -1738,7 +1808,7 @@ export function CommerceView({ permissions, enabledModules, focusHint, onNotify 
                 </tr>
               </thead>
               <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800">
-                {interventions.map((iv) => (
+                {filteredInterventions.map((iv) => (
                   <tr key={iv.id} className="hover:bg-zinc-50 dark:hover:bg-zinc-800/40">
                     <td className="py-3 px-4 font-mono text-xs font-medium text-orange-700 dark:text-orange-400">
                       {iv.ref}
@@ -1810,7 +1880,7 @@ export function CommerceView({ permissions, enabledModules, focusHint, onNotify 
                 </tr>
               </thead>
               <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800">
-                {rfqs.map((r) => (
+                {filteredRfqs.map((r) => (
                   <tr key={r.id} className="hover:bg-zinc-50 dark:hover:bg-zinc-800/40">
                     <td className="py-3 px-4 font-mono text-xs font-medium text-orange-700 dark:text-orange-400">
                       {r.ref}
@@ -1881,7 +1951,7 @@ export function CommerceView({ permissions, enabledModules, focusHint, onNotify 
                 </tr>
               </thead>
               <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800">
-                {purchaseOrders.map((po) => (
+                {filteredPurchaseOrders.map((po) => (
                   <tr key={po.id} className="hover:bg-zinc-50 dark:hover:bg-zinc-800/40">
                     <td className="py-3 px-4 font-mono text-xs font-medium text-orange-700 dark:text-orange-400">
                       {po.ref}

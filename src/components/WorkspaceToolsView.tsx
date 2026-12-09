@@ -18,6 +18,7 @@ import {
   Upload,
 } from 'lucide-react';
 import { apiRequest, can } from '../lib/api';
+import { matchesDateRange } from '../lib/dateRange';
 import { formatDateTime } from '../lib/format';
 import type {
   BookmarkItem,
@@ -27,6 +28,7 @@ import type {
   EnabledModulesMap,
   PermissionMap,
 } from '../types/erp';
+import { DateRangeFilterToolbar } from './DateRangeFilterToolbar';
 import { ConfirmDeleteModal, Modal } from './Modal';
 import { FeatureGuide, ModuleHeader } from './FeatureGuide';
 import { StatusText } from './StatusText';
@@ -94,6 +96,8 @@ export function WorkspaceToolsView({ permissions, enabledModules, onNotify }: Wo
   const [bookmarks, setBookmarks] = useState<BookmarkItem[]>([]);
   const [campaigns, setCampaigns] = useState<EmailCampaign[]>([]);
   const [collectedEmails, setCollectedEmails] = useState<CollectedEmail[]>([]);
+  const [dateFrom, setDateFrom] = useState('');
+  const [dateTo, setDateTo] = useState('');
   const [loading, setLoading] = useState(true);
 
   const canWrite = can(permissions, 'tools', 'write');
@@ -447,6 +451,11 @@ export function WorkspaceToolsView({ permissions, enabledModules, onNotify }: Wo
   }
 
   const currentTab = availableTabs.find((t) => t.key === tab)?.key ?? availableTabs[0]?.key;
+  const filteredDocuments = documents.filter((d) => matchesDateRange(d.created_at, dateFrom, dateTo));
+  const filteredCampaigns = campaigns.filter((c) => matchesDateRange(c.sent_at, dateFrom, dateTo));
+  const filteredCollectedEmails = collectedEmails.filter((em) =>
+    matchesDateRange(em.received_at, dateFrom, dateTo)
+  );
 
   return (
     <div className="space-y-5">
@@ -527,6 +536,38 @@ export function WorkspaceToolsView({ permissions, enabledModules, onNotify }: Wo
         />
       )}
 
+      {(currentTab === 'edm' || currentTab === 'campaigns' || currentTab === 'collector') && (
+        <DateRangeFilterToolbar
+          scopeLabel={
+            currentTab === 'edm'
+              ? 'Uploaded Date'
+              : currentTab === 'campaigns'
+                ? 'Sent Date'
+                : 'Received Date'
+          }
+          dateFrom={dateFrom}
+          dateTo={dateTo}
+          onChange={(from, to) => {
+            setDateFrom(from);
+            setDateTo(to);
+          }}
+          filteredCount={
+            currentTab === 'edm'
+              ? filteredDocuments.length
+              : currentTab === 'campaigns'
+                ? filteredCampaigns.length
+                : filteredCollectedEmails.length
+          }
+          totalCount={
+            currentTab === 'edm'
+              ? documents.length
+              : currentTab === 'campaigns'
+                ? campaigns.length
+                : collectedEmails.length
+          }
+        />
+      )}
+
       {loading ? (
         <div className="p-8 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 text-center text-sm text-zinc-500">
           Loading workspace utilities...
@@ -548,7 +589,7 @@ export function WorkspaceToolsView({ permissions, enabledModules, onNotify }: Wo
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800">
-                  {documents.map((d) => (
+                  {filteredDocuments.map((d) => (
                     <tr key={d.id}>
                       <td className="px-4 py-3 font-mono text-orange-700 dark:text-orange-400">{d.ref}</td>
                       <td className="px-4 py-3 font-medium text-zinc-900 dark:text-zinc-100">{d.title}</td>
@@ -589,10 +630,12 @@ export function WorkspaceToolsView({ permissions, enabledModules, onNotify }: Wo
                       </td>
                     </tr>
                   ))}
-                  {documents.length === 0 && (
+                  {filteredDocuments.length === 0 && (
                     <tr>
                       <td colSpan={7} className="px-4 py-8 text-center text-zinc-500">
-                        Electronic Document Vault is empty.
+                        {dateFrom || dateTo
+                          ? 'No documents match the selected date range.'
+                          : 'Electronic Document Vault is empty.'}
                       </td>
                     </tr>
                   )}
@@ -748,7 +791,7 @@ export function WorkspaceToolsView({ permissions, enabledModules, onNotify }: Wo
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800">
-                  {campaigns.map((c) => (
+                  {filteredCampaigns.map((c) => (
                     <tr key={c.id}>
                       <td className="px-4 py-3 font-mono text-orange-700 dark:text-orange-400">{c.ref}</td>
                       <td className="px-4 py-3 font-medium text-zinc-900 dark:text-zinc-100">{c.subject}</td>
@@ -792,10 +835,12 @@ export function WorkspaceToolsView({ permissions, enabledModules, onNotify }: Wo
                       </td>
                     </tr>
                   ))}
-                  {campaigns.length === 0 && (
+                  {filteredCampaigns.length === 0 && (
                     <tr>
                       <td colSpan={7} className="px-4 py-8 text-center text-zinc-500">
-                        No mass email campaigns created.
+                        {dateFrom || dateTo
+                          ? 'No email campaigns match the selected sent date range.'
+                          : 'No mass email campaigns created.'}
                       </td>
                     </tr>
                   )}
@@ -818,7 +863,7 @@ export function WorkspaceToolsView({ permissions, enabledModules, onNotify }: Wo
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800">
-                  {collectedEmails.map((em) => (
+                  {filteredCollectedEmails.map((em) => (
                     <tr key={em.id}>
                       <td className="px-4 py-3 font-mono">{em.sender_email}</td>
                       <td className="px-4 py-3 font-medium">{em.matched_party || 'Unmatched'}</td>
@@ -863,10 +908,12 @@ export function WorkspaceToolsView({ permissions, enabledModules, onNotify }: Wo
                       </td>
                     </tr>
                   ))}
-                  {collectedEmails.length === 0 && (
+                  {filteredCollectedEmails.length === 0 && (
                     <tr>
                       <td colSpan={6} className="px-4 py-8 text-center text-zinc-500">
-                        Email collector queue is empty.
+                        {dateFrom || dateTo
+                          ? 'No inbound emails match the selected date range.'
+                          : 'Email collector queue is empty.'}
                       </td>
                     </tr>
                   )}

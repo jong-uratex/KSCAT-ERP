@@ -1,6 +1,7 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { ArrowLeftRight, Barcode, Boxes, FileDown, Layers, PackageCheck, Pencil, Plus, Search, Trash2, Warehouse as WarehouseIcon } from 'lucide-react';
 import { apiRequest, can } from '../lib/api';
+import { formatDateRangeLabel, matchesAnyDateInRange, matchesDateRange } from '../lib/dateRange';
 import { formatCurrency, formatDateTime } from '../lib/format';
 import { exportTableToPdf } from '../lib/pdfExport';
 import type {
@@ -13,6 +14,7 @@ import type {
   StockMovement,
   Warehouse,
 } from '../types/erp';
+import { DateRangeFilterToolbar } from './DateRangeFilterToolbar';
 import { FeatureGuide, ModuleHeader } from './FeatureGuide';
 import { ConfirmDeleteModal, Modal } from './Modal';
 import { StatusText } from './StatusText';
@@ -73,6 +75,8 @@ export function InventoryView({ permissions, focusHint, onNotify }: InventoryVie
   const [movements, setMovements] = useState<StockMovement[]>([]);
   const [lots, setLots] = useState<ProductLot[]>([]);
   const [variants, setVariants] = useState<ProductVariant[]>([]);
+  const [dateFrom, setDateFrom] = useState('');
+  const [dateTo, setDateTo] = useState('');
   const [loading, setLoading] = useState(true);
 
   const [productModal, setProductModal] = useState(false);
@@ -474,6 +478,16 @@ export function InventoryView({ permissions, focusHint, onNotify }: InventoryVie
       (p.barcode ?? '').toLowerCase().includes(search.toLowerCase())
   );
 
+  const filteredLots = useMemo(
+    () => lots.filter((l) => matchesAnyDateInRange([l.manufacture_date, l.expiry_date], dateFrom, dateTo)),
+    [lots, dateFrom, dateTo]
+  );
+
+  const filteredMovements = useMemo(
+    () => movements.filter((m) => matchesDateRange(m.created_at, dateFrom, dateTo)),
+    [movements, dateFrom, dateTo]
+  );
+
   function getWarehouseStock(productId: number, warehouseId: number): number {
     return stockLevels.find((s) => s.product_id === productId && s.warehouse_id === warehouseId)?.quantity ?? 0;
   }
@@ -535,6 +549,10 @@ export function InventoryView({ permissions, focusHint, onNotify }: InventoryVie
         moduleLabel: 'Supply Chain · Lots & Serials',
         filename: `kscat-lots-serials-${today}.pdf`,
         orientation: 'landscape',
+        metadata:
+          dateFrom || dateTo
+            ? [{ label: 'Date Range', value: formatDateRangeLabel(dateFrom, dateTo) }]
+            : undefined,
         columns: [
           { header: 'Lot / Batch', key: 'lot_number', width: 26 },
           { header: 'Serial Range', format: (l: ProductLot) => l.serial_number || '-', width: 28 },
@@ -544,7 +562,7 @@ export function InventoryView({ permissions, focusHint, onNotify }: InventoryVie
           { header: 'Qty', align: 'right', format: (l: ProductLot) => String(l.quantity), width: 16 },
           { header: 'Status', format: (l: ProductLot) => l.status.toUpperCase(), width: 22 },
         ],
-        rows: lots,
+        rows: filteredLots,
       });
     } else if (tab === 'variants') {
       exportTableToPdf({
@@ -569,6 +587,10 @@ export function InventoryView({ permissions, focusHint, onNotify }: InventoryVie
         moduleLabel: 'Supply Chain · Stock Movements',
         filename: `kscat-stock-movements-${today}.pdf`,
         orientation: 'landscape',
+        metadata:
+          dateFrom || dateTo
+            ? [{ label: 'Date Range', value: formatDateRangeLabel(dateFrom, dateTo) }]
+            : undefined,
         columns: [
           { header: 'Timestamp', format: (m: StockMovement) => formatDateTime(m.created_at), width: 32 },
           { header: 'Product', format: (m: StockMovement) => `${m.product_ref} · ${m.product_name}` },
@@ -578,7 +600,7 @@ export function InventoryView({ permissions, focusHint, onNotify }: InventoryVie
           { header: 'Reference / Reason', format: (m: StockMovement) => `${m.doc_ref ? `${m.doc_ref} - ` : ''}${m.reason}` },
           { header: 'Actor', key: 'created_by', width: 32 },
         ],
-        rows: movements,
+        rows: filteredMovements,
       });
     }
     onNotify('Inventory PDF report downloaded.');
@@ -724,6 +746,20 @@ export function InventoryView({ permissions, focusHint, onNotify }: InventoryVie
         title={INVENTORY_TAB_GUIDES[tab].title}
         description={INVENTORY_TAB_GUIDES[tab].description}
       />
+
+      {(tab === 'lots' || tab === 'movements') && (
+        <DateRangeFilterToolbar
+          scopeLabel={tab === 'lots' ? 'Manufacture / Expiry' : 'Movement Date'}
+          dateFrom={dateFrom}
+          dateTo={dateTo}
+          onChange={(from, to) => {
+            setDateFrom(from);
+            setDateTo(to);
+          }}
+          filteredCount={tab === 'lots' ? filteredLots.length : filteredMovements.length}
+          totalCount={tab === 'lots' ? lots.length : movements.length}
+        />
+      )}
 
       {/* Content */}
       <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 overflow-hidden">
@@ -913,7 +949,7 @@ export function InventoryView({ permissions, focusHint, onNotify }: InventoryVie
                 </tr>
               </thead>
               <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800">
-                {lots.map((l) => (
+                {filteredLots.map((l) => (
                   <tr key={l.id} className="hover:bg-zinc-50 dark:hover:bg-zinc-800/40">
                     <td className="py-3 px-4 font-mono font-medium text-orange-700 dark:text-orange-400">{l.lot_number}</td>
                     <td className="py-3 px-4 font-mono text-zinc-600 dark:text-zinc-400">{l.serial_number || '—'}</td>
@@ -952,6 +988,13 @@ export function InventoryView({ permissions, focusHint, onNotify }: InventoryVie
                     )}
                   </tr>
                 ))}
+                {filteredLots.length === 0 && (
+                  <tr>
+                    <td colSpan={canWrite || canDelete ? 8 : 7} className="py-8 text-center text-xs text-zinc-500">
+                      No lot records match the selected date window.
+                    </td>
+                  </tr>
+                )}
               </tbody>
             </table>
           </div>
@@ -1029,7 +1072,7 @@ export function InventoryView({ permissions, focusHint, onNotify }: InventoryVie
                 </tr>
               </thead>
               <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800">
-                {movements.map((m) => (
+                {filteredMovements.map((m) => (
                   <tr key={m.id}>
                     <td className="py-2.5 px-4 font-mono text-zinc-500">{formatDateTime(m.created_at)}</td>
                     <td className="py-2.5 px-4 font-medium text-zinc-900 dark:text-zinc-100">{m.product_ref} · {m.product_name}</td>
@@ -1059,6 +1102,13 @@ export function InventoryView({ permissions, focusHint, onNotify }: InventoryVie
                     )}
                   </tr>
                 ))}
+                {filteredMovements.length === 0 && (
+                  <tr>
+                    <td colSpan={canAdjust ? 8 : 7} className="py-8 text-center text-xs text-zinc-500">
+                      No stock movements recorded in the selected date range.
+                    </td>
+                  </tr>
+                )}
               </tbody>
             </table>
           </div>

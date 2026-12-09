@@ -19,6 +19,7 @@ import type {
 } from '../../types/erp';
 import { Modal } from '../Modal';
 import { FeatureGuide } from '../FeatureGuide';
+import { DateRangeFilterToolbar } from '../DateRangeFilterToolbar';
 import { StatusText } from '../StatusText';
 import { downloadCsvBlob, formatMoneyWithCode } from './financeHelpers';
 
@@ -450,7 +451,7 @@ export function FinanceTaxComplianceTab({ onNotify }: FinanceTaxComplianceTabPro
           description={TAX_COMPLIANCE_TAB_GUIDES[viewTab].description}
         />
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2.5">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
           <div className="relative lg:col-span-2">
             <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
@@ -503,30 +504,22 @@ export function FinanceTaxComplianceTab({ onNotify }: FinanceTaxComplianceTabPro
             <option value="input_recognized">Recognized Input VAT</option>
             <option value="input_pending_po">Pending PO Input Credits</option>
           </select>
-
-          <div className="grid grid-cols-2 gap-1.5">
-            <input
-              type="date"
-              value={dateFrom}
-              onChange={(e) => {
-                setFiscalPeriod('all');
-                setDateFrom(e.target.value);
-              }}
-              aria-label="From date"
-              className="px-2 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-950 text-xs text-zinc-900 dark:text-zinc-100"
-            />
-            <input
-              type="date"
-              value={dateTo}
-              onChange={(e) => {
-                setFiscalPeriod('all');
-                setDateTo(e.target.value);
-              }}
-              aria-label="To date"
-              className="px-2 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-950 text-xs text-zinc-900 dark:text-zinc-100"
-            />
-          </div>
         </div>
+
+        <DateRangeFilterToolbar
+          dateFrom={dateFrom}
+          dateTo={dateTo}
+          onChange={(from, to) => {
+            setFiscalPeriod('all');
+            setDateFrom(from);
+            setDateTo(to);
+          }}
+          scopeLabel="Tax Date"
+          filteredCount={payload?.documents.length}
+          totalCount={payload?.documents.length}
+          compact
+          className="pt-2 border-t border-zinc-100 dark:border-zinc-800/80"
+        />
 
         {summary && (
           <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-xs text-zinc-500 border-t border-zinc-100 dark:border-zinc-800/80">

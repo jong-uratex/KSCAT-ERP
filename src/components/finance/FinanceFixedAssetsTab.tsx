@@ -12,10 +12,12 @@ import {
   Trash2,
 } from 'lucide-react';
 import { apiRequest } from '../../lib/api';
+import { formatDateRangeLabel, matchesDateRange } from '../../lib/dateRange';
 import { formatCurrency, formatDate } from '../../lib/format';
 import { exportTableToPdf } from '../../lib/pdfExport';
 import type { FiscalPeriodItem, FixedAssetItem } from '../../types/erp';
 import { Modal } from '../Modal';
+import { DateRangeFilterToolbar } from '../DateRangeFilterToolbar';
 import { StatusText } from '../StatusText';
 import { downloadCsvBlob } from './financeHelpers';
 
@@ -108,6 +110,8 @@ export function FinanceFixedAssetsTab({
   const [categoryFilter, setCategoryFilter] = useState('all');
   const [statusFilter, setStatusFilter] = useState<'all' | FixedAssetItem['status']>('all');
   const [methodFilter, setMethodFilter] = useState<'all' | FixedAssetItem['depreciation_method']>('all');
+  const [dateFrom, setDateFrom] = useState('');
+  const [dateTo, setDateTo] = useState('');
   const [exporting, setExporting] = useState(false);
 
   // Register / Edit modal state
@@ -189,19 +193,22 @@ export function FinanceFixedAssetsTab({
       if (categoryFilter !== 'all' && a.category !== categoryFilter) return false;
       if (statusFilter !== 'all' && a.status !== statusFilter) return false;
       if (methodFilter !== 'all' && a.depreciation_method !== methodFilter) return false;
+      if (!matchesDateRange(a.acquisition_date, dateFrom, dateTo)) return false;
       if (q) {
         const hay = `${a.ref} ${a.name} ${a.category} ${a.location} ${a.notes}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
-  }, [fixedAssets, categoryFilter, statusFilter, methodFilter, search]);
+  }, [fixedAssets, categoryFilter, statusFilter, methodFilter, dateFrom, dateTo, search]);
 
   const hasFilters =
     Boolean(search.trim()) ||
     categoryFilter !== 'all' ||
     statusFilter !== 'all' ||
-    methodFilter !== 'all';
+    methodFilter !== 'all' ||
+    Boolean(dateFrom) ||
+    Boolean(dateTo);
 
   const batchClosedPeriod = useMemo(() => {
     return fiscalPeriods.find(
@@ -396,6 +403,7 @@ export function FinanceFixedAssetsTab({
       filename: `kscat-fixed-assets-${today}.pdf`,
       orientation: 'landscape',
       metadata: [
+        { label: 'Date Range', value: formatDateRangeLabel(dateFrom, dateTo) },
         { label: 'Category', value: categoryFilter === 'all' ? 'All Categories' : categoryFilter },
         { label: 'Status', value: statusFilter === 'all' ? 'All Statuses' : statusFilter },
         { label: 'Method', value: methodFilter === 'all' ? 'All Methods' : methodFilter.replace('_', ' ') },
@@ -445,6 +453,8 @@ export function FinanceFixedAssetsTab({
     setCategoryFilter('all');
     setStatusFilter('all');
     setMethodFilter('all');
+    setDateFrom('');
+    setDateTo('');
   }
 
   return (
@@ -607,6 +617,20 @@ export function FinanceFixedAssetsTab({
             <option value="disposed">Disposed</option>
           </select>
         </div>
+
+        <DateRangeFilterToolbar
+          dateFrom={dateFrom}
+          dateTo={dateTo}
+          onChange={(from, to) => {
+            setDateFrom(from);
+            setDateTo(to);
+          }}
+          scopeLabel="Acquisition Date"
+          filteredCount={filteredAssets.length}
+          totalCount={fixedAssets.length}
+          compact
+          className="pt-2 border-t border-zinc-100 dark:border-zinc-800/80"
+        />
       </div>
 
       {/* Fixed Assets Table */}

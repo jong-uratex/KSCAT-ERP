@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useMemo, useState, type FormEvent } from 'react';
 import {
   Calculator,
   CheckCircle2,
@@ -12,6 +12,7 @@ import {
   Unlock,
 } from 'lucide-react';
 import { apiRequest } from '../../lib/api';
+import { matchesDateRange, overlapsDateRange } from '../../lib/dateRange';
 import { formatCurrency, formatDate } from '../../lib/format';
 import { exportTableToPdf } from '../../lib/pdfExport';
 import type {
@@ -26,6 +27,7 @@ import type {
 } from '../../types/erp';
 import { Modal } from '../Modal';
 import { FeatureGuide } from '../FeatureGuide';
+import { DateRangeFilterToolbar } from '../DateRangeFilterToolbar';
 import { StatusText } from '../StatusText';
 import { downloadCsvBlob, formatMoneyWithCode } from './financeHelpers';
 
@@ -86,6 +88,23 @@ export function FinanceAccountingSection({
   onPromptDelete,
 }: FinanceAccountingSectionProps) {
   const [subTab, setSubTab] = useState<AccountingSubTab>('ledger');
+  const [dateFrom, setDateFrom] = useState('');
+  const [dateTo, setDateTo] = useState('');
+
+  const filteredJournalEntries = useMemo(
+    () => journalEntries.filter((j) => matchesDateRange(j.entry_date, dateFrom, dateTo)),
+    [journalEntries, dateFrom, dateTo]
+  );
+
+  const filteredFiscalPeriods = useMemo(
+    () => fiscalPeriods.filter((fp) => overlapsDateRange(fp.start_date, fp.end_date, dateFrom, dateTo)),
+    [fiscalPeriods, dateFrom, dateTo]
+  );
+
+  const filteredFixedAssets = useMemo(
+    () => fixedAssets.filter((a) => matchesDateRange(a.acquisition_date, dateFrom, dateTo)),
+    [fixedAssets, dateFrom, dateTo]
+  );
 
   // GL Account modal
   const [glModal, setGlModal] = useState(false);
@@ -440,8 +459,8 @@ export function FinanceAccountingSection({
             { header: 'DR -> CR', format: (j: JournalEntry) => `${j.debit_account_code} -> ${j.credit_account_code}`, width: 26 },
             { header: 'Amount', align: 'right', format: (j: JournalEntry) => formatCurrency(j.amount) },
           ],
-          rows: journalEntries,
-          footerRow: ['Totals', '', '', `${journalEntries.length} entries`, '', formatCurrency(totalVolume)],
+          rows: filteredJournalEntries,
+          footerRow: ['Totals', '', '', `${filteredJournalEntries.length} entries`, '', formatCurrency(filteredJournalEntries.reduce((s, j) => s + j.amount, 0))],
         },
       ],
     });
@@ -681,6 +700,38 @@ export function FinanceAccountingSection({
         description={ACCOUNTING_TAB_GUIDES[subTab].description}
       />
 
+      {subTab !== 'statements' && (
+        <DateRangeFilterToolbar
+          dateFrom={dateFrom}
+          dateTo={dateTo}
+          onChange={(from, to) => {
+            setDateFrom(from);
+            setDateTo(to);
+          }}
+          scopeLabel={
+            subTab === 'ledger'
+              ? 'Entry Date'
+              : subTab === 'periods'
+                ? 'Period Overlap'
+                : 'Acquisition Date'
+          }
+          filteredCount={
+            subTab === 'ledger'
+              ? filteredJournalEntries.length
+              : subTab === 'periods'
+                ? filteredFiscalPeriods.length
+                : filteredFixedAssets.length
+          }
+          totalCount={
+            subTab === 'ledger'
+              ? journalEntries.length
+              : subTab === 'periods'
+                ? fiscalPeriods.length
+                : fixedAssets.length
+          }
+        />
+      )}
+
       {subTab === 'ledger' && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
           <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 overflow-hidden">
@@ -759,7 +810,7 @@ export function FinanceAccountingSection({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800">
-                  {journalEntries.map((j) => (
+                  {filteredJournalEntries.map((j) => (
                     <tr key={j.id}>
                       <td className="py-2.5 px-4 font-mono text-zinc-500">
                         <div className="text-orange-700 dark:text-orange-400 font-medium">{j.ref}</div>
@@ -1026,7 +1077,7 @@ export function FinanceAccountingSection({
                 </tr>
               </thead>
               <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800">
-                {fiscalPeriods.map((fp) => (
+                {filteredFiscalPeriods.map((fp) => (
                   <tr key={fp.id}>
                     <td className="py-2.5 px-4 font-mono font-medium text-orange-700 dark:text-orange-400">{fp.code}</td>
                     <td className="py-2.5 px-4 font-medium text-zinc-900 dark:text-zinc-100">{fp.name}</td>
@@ -1109,7 +1160,7 @@ export function FinanceAccountingSection({
                 </tr>
               </thead>
               <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800">
-                {fixedAssets.map((a) => (
+                {filteredFixedAssets.map((a) => (
                   <tr key={a.id}>
                     <td className="py-2.5 px-4">
                       <div className="font-mono font-medium text-orange-700 dark:text-orange-400">{a.ref}</div>

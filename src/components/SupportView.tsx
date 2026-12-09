@@ -1,8 +1,10 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { BookOpen, LifeBuoy, Pencil, Plus, Send, Sparkles, Trash2 } from 'lucide-react';
 import { apiRequest, can } from '../lib/api';
+import { matchesDateRange } from '../lib/dateRange';
 import { formatDateTime } from '../lib/format';
 import type { KbArticle, PermissionMap, SearchFocusHint, ThirdParty, TicketItem } from '../types/erp';
+import { DateRangeFilterToolbar } from './DateRangeFilterToolbar';
 import { ConfirmDeleteModal, Modal } from './Modal';
 import { FeatureGuide, ModuleHeader } from './FeatureGuide';
 import { StatusText } from './StatusText';
@@ -30,6 +32,8 @@ export function SupportView({ permissions, focusHint, onNotify }: SupportViewPro
   const [articles, setArticles] = useState<KbArticle[]>([]);
   const [thirdParties, setThirdParties] = useState<ThirdParty[]>([]);
   const [selectedTicketId, setSelectedTicketId] = useState<number | null>(null);
+  const [dateFrom, setDateFrom] = useState('');
+  const [dateTo, setDateTo] = useState('');
   const [replyText, setReplyText] = useState('');
   const [replyStatus, setReplyStatus] = useState<TicketItem['status']>('in_progress');
   const [aiDrafting, setAiDrafting] = useState(false);
@@ -90,7 +94,9 @@ export function SupportView({ permissions, focusHint, onNotify }: SupportViewPro
     setSelectedTicketId(focusHint.recordId);
   }, [focusHint?.ts]);
 
-  const activeTicket = tickets.find((t) => t.id === selectedTicketId) ?? tickets[0] ?? null;
+  const filteredTickets = tickets.filter((t) => matchesDateRange(t.created_at, dateFrom, dateTo));
+  const filteredArticles = articles.filter((a) => matchesDateRange(a.updated_at, dateFrom, dateTo));
+  const activeTicket = filteredTickets.find((t) => t.id === selectedTicketId) ?? filteredTickets[0] ?? null;
 
   function openCreateTicket() {
     setEditingTicket(null);
@@ -303,6 +309,18 @@ export function SupportView({ permissions, focusHint, onNotify }: SupportViewPro
         description={SUPPORT_TAB_GUIDES[tab].description}
       />
 
+      <DateRangeFilterToolbar
+        scopeLabel={tab === 'tickets' ? 'Opened Date' : 'Last Updated'}
+        dateFrom={dateFrom}
+        dateTo={dateTo}
+        onChange={(from, to) => {
+          setDateFrom(from);
+          setDateTo(to);
+        }}
+        filteredCount={tab === 'tickets' ? filteredTickets.length : filteredArticles.length}
+        totalCount={tab === 'tickets' ? tickets.length : articles.length}
+      />
+
       {loading ? (
         <div className="p-8 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 text-center text-sm text-zinc-500">
           Loading support desk...
@@ -310,7 +328,7 @@ export function SupportView({ permissions, focusHint, onNotify }: SupportViewPro
       ) : tab === 'tickets' ? (
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
           <div className="space-y-3">
-            {tickets.map((t) => (
+            {filteredTickets.map((t) => (
               <button
                 key={t.id}
                 type="button"
@@ -335,6 +353,13 @@ export function SupportView({ permissions, focusHint, onNotify }: SupportViewPro
                 </div>
               </button>
             ))}
+            {filteredTickets.length === 0 && (
+              <div className="p-6 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 text-center text-xs text-zinc-500">
+                {dateFrom || dateTo
+                  ? 'No support tickets match the selected date range.'
+                  : 'No support tickets logged yet.'}
+              </div>
+            )}
           </div>
 
           <div className="lg:col-span-2 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-6">
@@ -462,7 +487,7 @@ export function SupportView({ permissions, focusHint, onNotify }: SupportViewPro
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          {articles.map((a) => (
+          {filteredArticles.map((a) => (
             <div
               key={a.id}
               className="p-5 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 space-y-2.5"
@@ -509,6 +534,13 @@ export function SupportView({ permissions, focusHint, onNotify }: SupportViewPro
               </p>
             </div>
           ))}
+          {filteredArticles.length === 0 && (
+            <div className="md:col-span-2 p-8 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 text-center text-xs text-zinc-500">
+              {dateFrom || dateTo
+                ? 'No knowledge base articles updated in the selected date range.'
+                : 'No knowledge base articles published yet.'}
+            </div>
+          )}
         </div>
       )}
 

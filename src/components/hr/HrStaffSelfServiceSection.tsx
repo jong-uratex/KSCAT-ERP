@@ -1,8 +1,10 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { Download, FileText, Pencil, Plus, Search, Trash2, UserCheck } from 'lucide-react';
 import { apiRequest } from '../../lib/api';
+import { matchesDateRange } from '../../lib/dateRange';
 import { formatCurrency, formatDate } from '../../lib/format';
-import type { EmployeeItem, JobHistoryEntry, PayslipItem, TaxDocumentEntry } from '../../types/erp';
+import type { EmployeeItem, JobHistoryEntry, PayrollRunItem, PayslipItem, TaxDocumentEntry } from '../../types/erp';
+import { DateRangeFilterToolbar } from '../DateRangeFilterToolbar';
 import { Modal } from '../Modal';
 import { FeatureGuide } from '../FeatureGuide';
 import { StatusText } from '../StatusText';
@@ -22,9 +24,13 @@ const STAFF_VIEW_GUIDES: Record<'directory' | 'self_service', { title: string; d
 interface HrStaffSelfServiceSectionProps {
   employees: EmployeeItem[];
   payslips: PayslipItem[];
+  payrollRuns: PayrollRunItem[];
   currentUserEmail?: string;
   canWrite: boolean;
   canDelete: boolean;
+  dateFrom: string;
+  dateTo: string;
+  onDateRangeChange: (dateFrom: string, dateTo: string) => void;
   onRefresh: () => Promise<void>;
   onNotify: (msg: string, type?: 'success' | 'error') => void;
   onPromptDelete: (url: string, label: string, warning?: string) => void;
@@ -33,9 +39,13 @@ interface HrStaffSelfServiceSectionProps {
 export function HrStaffSelfServiceSection({
   employees,
   payslips,
+  payrollRuns,
   currentUserEmail,
   canWrite,
   canDelete,
+  dateFrom,
+  dateTo,
+  onDateRangeChange,
   onRefresh,
   onNotify,
   onPromptDelete,
@@ -81,8 +91,10 @@ export function HrStaffSelfServiceSection({
   const [newDocYear, setNewDocYear] = useState('2026');
 
   const departments = Array.from(new Set(employees.map((e) => e.department).filter(Boolean))).sort();
+  const payrollPayDateMap = new Map(payrollRuns.map((run) => [run.id, run.pay_date]));
 
   const filteredEmployees = employees.filter((emp) => {
+    if (!matchesDateRange(emp.hire_date, dateFrom, dateTo)) return false;
     if (deptFilter !== 'all' && emp.department !== deptFilter) return false;
     if (!search.trim()) return true;
     const q = search.toLowerCase();
@@ -248,9 +260,12 @@ export function HrStaffSelfServiceSection({
     await saveSelfService(jobHistory, updated);
   }
 
-  const selfPayslips = selectedSelfEmployee
+  const allSelfPayslips = selectedSelfEmployee
     ? payslips.filter((p) => p.employee_id === selectedSelfEmployee.id)
     : [];
+  const selfPayslips = allSelfPayslips.filter((p) =>
+    matchesDateRange(payrollPayDateMap.get(p.payroll_run_id) || `${p.pay_period}-01`, dateFrom, dateTo)
+  );
 
   return (
     <div className="space-y-4">
@@ -324,6 +339,15 @@ export function HrStaffSelfServiceSection({
       <FeatureGuide
         title={STAFF_VIEW_GUIDES[subView].title}
         description={STAFF_VIEW_GUIDES[subView].description}
+      />
+
+      <DateRangeFilterToolbar
+        scopeLabel={subView === 'directory' ? 'Hire Date' : 'Payslip Pay Date'}
+        dateFrom={dateFrom}
+        dateTo={dateTo}
+        onChange={onDateRangeChange}
+        filteredCount={subView === 'directory' ? filteredEmployees.length : selfPayslips.length}
+        totalCount={subView === 'directory' ? employees.length : allSelfPayslips.length}
       />
 
       {subView === 'directory' && (
@@ -557,7 +581,9 @@ export function HrStaffSelfServiceSection({
                 ))}
                 {selfPayslips.length === 0 && (
                   <p className="py-6 text-center text-xs text-zinc-500">
-                    No payslips issued for this staff member yet. Run Payroll under Payroll & Benefits to generate statements.
+                    {dateFrom || dateTo
+                      ? 'No payslips fall within the selected date range.'
+                      : 'No payslips issued for this staff member yet. Run Payroll under Payroll & Benefits to generate statements.'}
                   </p>
                 )}
               </div>

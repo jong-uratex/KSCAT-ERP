@@ -1031,7 +1031,47 @@ export function createApiRouter(db: DbClient, env: AppEnv): WebRouter {
   // DASHBOARD
   // ========================
 
-  router.get('/dashboard', authenticate, requirePermission('dashboard', 'read'), async (_req, res) => {
+  router.get('/dashboard', authenticate, requirePermission('dashboard', 'read'), async (req, res) => {
+    const rawFrom = typeof req.query.dateFrom === 'string' ? req.query.dateFrom.trim() : '';
+    const rawTo = typeof req.query.dateTo === 'string' ? req.query.dateTo.trim() : '';
+    const dateFrom = /^\d{4}-\d{2}-\d{2}$/.test(rawFrom) ? rawFrom : '';
+    const dateTo = /^\d{4}-\d{2}-\d{2}$/.test(rawTo) ? rawTo : '';
+
+    const buildDateFilter = (col: string, conj: 'WHERE' | 'AND' = 'AND') => {
+      const clauses: string[] = [];
+      const params: string[] = [];
+      if (dateFrom) {
+        clauses.push(`substr(${col}, 1, 10) >= ?`);
+        params.push(dateFrom);
+      }
+      if (dateTo) {
+        clauses.push(`substr(${col}, 1, 10) <= ?`);
+        params.push(dateTo);
+      }
+      return {
+        sql: clauses.length > 0 ? ` ${conj} ${clauses.join(' AND ')}` : '',
+        params,
+      };
+    };
+
+    const buildSpanFilter = (startCol: string, endCol: string, conj: 'WHERE' | 'AND' = 'AND') => {
+      const clauses: string[] = [];
+      const params: string[] = [];
+      if (dateFrom) {
+        clauses.push(`substr(COALESCE(NULLIF(${endCol}, ''), ${startCol}), 1, 10) >= ?`);
+        params.push(dateFrom);
+      }
+      if (dateTo) {
+        clauses.push(`substr(COALESCE(NULLIF(${startCol}, ''), ${endCol}), 1, 10) <= ?`);
+        params.push(dateTo);
+      }
+      return {
+        sql: clauses.length > 0 ? ` ${conj} ${clauses.join(' AND ')}` : '',
+        params,
+      };
+    };
+
+    const invWhere = buildDateFilter('issue_date', 'WHERE');
     const kpiInvoices = (await db
       .prepare(
         `SELECT
@@ -1045,21 +1085,23 @@ export function createApiRouter(db: DbClient, env: AppEnv): WebRouter {
            COALESCE(SUM(CASE WHEN invoice_type = 'supplier' AND status IN ('validated', 'partial')
              THEN (total_ttc - amount_paid) / (CASE WHEN exchange_rate IS NOT NULL AND exchange_rate > 0 THEN exchange_rate ELSE 1 END)
              ELSE 0 END), 0) AS open_payables
-         FROM invoices`
+         FROM invoices${invWhere.sql}`
       )
-      .get()) as { total_billed: number; open_receivables: number; open_payables: number };
+      .get(...invWhere.params)) as { total_billed: number; open_receivables: number; open_payables: number };
 
+    const propAnd = buildDateFilter('issue_date', 'AND');
     const proposalStats = (await db
       .prepare(
         `SELECT COUNT(*) AS count, COALESCE(SUM(total_ttc), 0) AS total
-         FROM proposals WHERE status IN ('draft', 'validated')`
+         FROM proposals WHERE status IN ('draft', 'validated')${propAnd.sql}`
       )
-      .get()) as { count: number; total: number };
+      .get(...propAnd.params)) as { count: number; total: number };
 
     const bankTotal = (await db
       .prepare("SELECT COALESCE(SUM(balance), 0) AS cash_balance FROM bank_accounts WHERE status = 'active'")
       .get()) as { cash_balance: number };
 
+    const projWhere = buildSpanFilter('start_date', 'due_date', 'WHERE');
     const projectSummary = (await db
       .prepare(
         `SELECT
@@ -1068,9 +1110,9 @@ export function createApiRouter(db: DbClient, env: AppEnv): WebRouter {
            COALESCE(SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END), 0) AS completed_count,
            COALESCE(AVG(CASE WHEN status IN ('active', 'on_hold') THEN progress END), 0) AS avg_progress,
            COALESCE(SUM(CASE WHEN status IN ('active', 'on_hold') THEN budget_amount ELSE 0 END), 0) AS active_budget
-         FROM projects`
+         FROM projects${projWhere.sql}`
       )
-      .get()) as {
+      .get(...projWhere.params)) as {
       active_count: number;
       planned_count: number;
       completed_count: number;
@@ -1078,20 +1120,22 @@ export function createApiRouter(db: DbClient, env: AppEnv): WebRouter {
       active_budget: number;
     };
 
+    const guestWhere = buildDateFilter('submitted_date', 'WHERE');
     const guestSummary = (await db
       .prepare(
         `SELECT
            COALESCE(SUM(CASE WHEN lead_status = 'new' THEN 1 ELSE 0 END), 0) AS pending_count,
            COUNT(*) AS total_count,
            COALESCE(SUM(CASE WHEN lead_status = 'converted_crm' THEN 1 ELSE 0 END), 0) AS converted_count
-         FROM event_guest_submissions`
+         FROM event_guest_submissions${guestWhere.sql}`
       )
-      .get()) as { pending_count: number; total_count: number; converted_count: number };
+      .get(...guestWhere.params)) as { pending_count: number; total_count: number; converted_count: number };
 
     const formsCountRow = (await db
       .prepare(`SELECT COUNT(*) AS cnt FROM event_guest_forms WHERE status = 'active'`)
       .get()) as { cnt: number };
 
+    const guestJoinAnd = buildDateFilter('s.submitted_date', 'AND');
     const guestPipelineByEvent = (await db
       .prepare(
         `SELECT
@@ -1102,13 +1146,13 @@ export function createApiRouter(db: DbClient, env: AppEnv): WebRouter {
            COALESCE(SUM(CASE WHEN s.lead_status = 'converted_crm' THEN 1 ELSE 0 END), 0) AS converted,
            COUNT(s.id) AS total
          FROM event_guest_forms f
-         LEFT JOIN event_guest_submissions s ON s.form_id = f.id
+         LEFT JOIN event_guest_submissions s ON s.form_id = f.id${guestJoinAnd.sql}
          WHERE f.status = 'active'
          GROUP BY f.id, f.event_name
          ORDER BY total DESC, f.id DESC
          LIMIT 6`
       )
-      .all()) as Array<{
+      .all(...guestJoinAnd.params)) as Array<{
       eventId: number;
       eventName: string;
       pending: number;
@@ -1117,16 +1161,17 @@ export function createApiRouter(db: DbClient, env: AppEnv): WebRouter {
       total: number;
     }>;
 
+    const pendingGuestsAnd = buildDateFilter('s.submitted_date', 'AND');
     const pendingGuests = (await db
       .prepare(
         `SELECT s.id, s.ref, f.event_name, s.company_name, s.first_name, s.last_name, s.submitted_date, s.contact_person
          FROM event_guest_submissions s
          JOIN event_guest_forms f ON f.id = s.form_id
-         WHERE s.lead_status = 'new'
+         WHERE s.lead_status = 'new'${pendingGuestsAnd.sql}
          ORDER BY s.id DESC
          LIMIT 5`
       )
-      .all());
+      .all(...pendingGuestsAnd.params));
 
     const lowStock = (await db
       .prepare(
@@ -1141,35 +1186,38 @@ export function createApiRouter(db: DbClient, env: AppEnv): WebRouter {
       )
       .all());
 
+    const openPropAnd = buildDateFilter('p.issue_date', 'AND');
     const openProposals = (await db
       .prepare(
         `SELECT p.id, p.ref, p.title, p.total_ttc, p.status, p.valid_until, tp.name AS customer_name
          FROM proposals p
          JOIN third_parties tp ON tp.id = p.third_party_id
-         WHERE p.status IN ('draft', 'validated', 'signed')
+         WHERE p.status IN ('draft', 'validated', 'signed')${openPropAnd.sql}
          ORDER BY p.id DESC LIMIT 5`
       )
-      .all());
+      .all(...openPropAnd.params));
 
+    const pendingInvAnd = buildDateFilter('i.issue_date', 'AND');
     const pendingInvoices = (await db
       .prepare(
         `SELECT i.id, i.ref, i.invoice_type, i.total_ttc, i.amount_paid, i.due_date, i.status, tp.name AS party_name
          FROM invoices i
          JOIN third_parties tp ON tp.id = i.third_party_id
-         WHERE i.status IN ('validated', 'partial')
+         WHERE i.status IN ('validated', 'partial')${pendingInvAnd.sql}
          ORDER BY i.due_date ASC LIMIT 6`
       )
-      .all());
+      .all(...pendingInvAnd.params));
 
+    const activeProjAnd = buildSpanFilter('pr.start_date', 'pr.due_date', 'AND');
     const activeProjects = (await db
       .prepare(
         `SELECT pr.id, pr.ref, pr.title, pr.progress, pr.budget_amount, pr.due_date, pr.status, tp.name AS customer_name
          FROM projects pr
          LEFT JOIN third_parties tp ON tp.id = pr.third_party_id
-         WHERE pr.status IN ('active', 'on_hold')
+         WHERE pr.status IN ('active', 'on_hold')${activeProjAnd.sql}
          ORDER BY pr.due_date ASC LIMIT 6`
       )
-      .all()) as Array<{
+      .all(...activeProjAnd.params)) as Array<{
       id: number;
       ref: string;
       title: string;
@@ -1180,24 +1228,26 @@ export function createApiRouter(db: DbClient, env: AppEnv): WebRouter {
       customer_name: string | null;
     }>;
 
+    const logsWhere = buildDateFilter('created_at', 'WHERE');
     const recentLogs = (await db
       .prepare(
         `SELECT id, user_email, action, module, entity_ref, details, severity, created_at
-         FROM audit_logs
+         FROM audit_logs${logsWhere.sql}
          ORDER BY id DESC LIMIT 8`
       )
-      .all());
+      .all(...logsWhere.params));
 
+    const txWhere = buildDateFilter('tx_date', 'WHERE');
     const txMonthly = (await db
       .prepare(
         `SELECT substr(tx_date, 1, 7) AS month,
                 COALESCE(SUM(CASE WHEN direction = 'credit' THEN amount ELSE 0 END), 0) AS inflow,
                 COALESCE(SUM(CASE WHEN direction = 'debit' THEN amount ELSE 0 END), 0) AS outflow
-         FROM bank_transactions
+         FROM bank_transactions${txWhere.sql}
          GROUP BY substr(tx_date, 1, 7)
          ORDER BY month ASC`
       )
-      .all()) as Array<{ month: string; inflow: number; outflow: number }>;
+      .all(...txWhere.params)) as Array<{ month: string; inflow: number; outflow: number }>;
 
     const invoiceMonthly = (await db
       .prepare(
@@ -1212,11 +1262,11 @@ export function createApiRouter(db: DbClient, env: AppEnv): WebRouter {
                 COALESCE(SUM(CASE WHEN invoice_type = 'supplier' AND status != 'cancelled'
                   THEN total_ttc / (CASE WHEN exchange_rate IS NOT NULL AND exchange_rate > 0 THEN exchange_rate ELSE 1 END)
                   ELSE 0 END), 0) AS supplier_bills
-         FROM invoices
+         FROM invoices${invWhere.sql}
          GROUP BY substr(issue_date, 1, 7)
          ORDER BY month ASC`
       )
-      .all()) as Array<{ month: string; billed_revenue: number; paid_revenue: number; supplier_bills: number }>;
+      .all(...invWhere.params)) as Array<{ month: string; billed_revenue: number; paid_revenue: number; supplier_bills: number }>;
 
     // Build chronological 6-month window ending at the latest recorded month (or current month)
     const monthSet = new Set<string>([

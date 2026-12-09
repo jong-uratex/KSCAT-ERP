@@ -17,6 +17,7 @@ import { apiRequest } from '../lib/api';
 import { formatCurrency, formatDate, formatDateTime } from '../lib/format';
 import type { DashboardPayload } from '../types/erp';
 import { ModuleHeader } from './FeatureGuide';
+import { DateRangeFilterToolbar } from './DateRangeFilterToolbar';
 import { StatusText } from './StatusText';
 
 interface DashboardViewProps {
@@ -191,6 +192,8 @@ export function DashboardView({ onNavigate }: DashboardViewProps) {
   const [opsMode, setOpsMode] = useState<OpsChartMode>('projects');
   const [isDark, setIsDark] = useState(false);
   const [accentHex, setAccentHex] = useState('#ea580c');
+  const [dateFrom, setDateFrom] = useState('');
+  const [dateTo, setDateTo] = useState('');
 
   useEffect(() => {
     const syncThemeAttrs = () => {
@@ -208,7 +211,11 @@ export function DashboardView({ onNavigate }: DashboardViewProps) {
   useEffect(() => {
     let active = true;
     setLoading(true);
-    apiRequest<DashboardPayload>('/api/dashboard')
+    const qs = new URLSearchParams();
+    if (dateFrom) qs.set('dateFrom', dateFrom);
+    if (dateTo) qs.set('dateTo', dateTo);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    apiRequest<DashboardPayload>(`/api/dashboard${suffix}`)
       .then((res) => {
         if (active) setData(res);
       })
@@ -221,9 +228,9 @@ export function DashboardView({ onNavigate }: DashboardViewProps) {
     return () => {
       active = false;
     };
-  }, []);
+  }, [dateFrom, dateTo]);
 
-  if (loading) {
+  if (loading && !data) {
     return (
       <div className="space-y-6">
         <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
@@ -269,6 +276,15 @@ export function DashboardView({ onNavigate }: DashboardViewProps) {
       <ModuleHeader
         title="Executive Operations Dashboard"
         description="Monitor live treasury cash, open receivables and payables, active projects, pending event guest leads, and 6-month financial trends."
+      />
+      <DateRangeFilterToolbar
+        dateFrom={dateFrom}
+        dateTo={dateTo}
+        onChange={(from, to) => {
+          setDateFrom(from);
+          setDateTo(to);
+        }}
+        scopeLabel="Dashboard Period"
       />
       {/* Primary 4-Column Financial KPI Strip */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
