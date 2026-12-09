@@ -344,6 +344,31 @@ export async function exportDatabaseBackup(db: DbClient): Promise<{
   };
 }
 
+async function getExistingTablesSet(db: DbClient): Promise<Set<string>> {
+  try {
+    const rows = (await db
+      .prepare(`SELECT name FROM sqlite_master WHERE type = 'table'`)
+      .all()) as Array<{ name: string }>;
+    return new Set(rows.map((r) => r.name));
+  } catch {
+    return new Set<string>(BUSINESS_TABLES_DELETE_ORDER);
+  }
+}
+
+async function runBatchedQueries(
+  db: DbClient,
+  queries: Array<{ sql: string; params?: unknown[] }>
+): Promise<void> {
+  if (queries.length === 0) return;
+  if (db.batchRun) {
+    await db.batchRun(queries);
+    return;
+  }
+  for (const q of queries) {
+    await db.prepare(q.sql).run(...(q.params ?? []));
+  }
+}
+
 export async function purgeWholeDatabase(
   db: DbClient,
   options: {
@@ -358,52 +383,40 @@ export async function purgeWholeDatabase(
   purgedRows: number;
   summary: DatabaseSummary;
 }> {
+  const existingTables = await getExistingTablesSet(db);
+  const summaryBefore = await getDatabaseSummary(db);
   let purgedTables = 0;
-  let purgedRows = 0;
+  let purgedRows = summaryBefore.totalBusinessRecords;
+
+  const deleteQueries: Array<{ sql: string; params?: unknown[] }> = [];
+  for (const table of BUSINESS_TABLES_DELETE_ORDER) {
+    if (!VALID_IDENTIFIER_RE.test(table) || !existingTables.has(table)) continue;
+    deleteQueries.push({ sql: `DELETE FROM "${table}"` });
+    purgedTables += 1;
+  }
+
+  if (existingTables.has('accounting_accounts')) {
+    deleteQueries.push({ sql: `UPDATE accounting_accounts SET balance = 0` });
+  }
+
+  if (options.includeUsers) {
+    if (existingTables.has('sessions')) {
+      deleteQueries.push({ sql: `DELETE FROM sessions WHERE user_id != ?`, params: [options.actorUserId] });
+    }
+    if (existingTables.has('users')) {
+      deleteQueries.push({ sql: `DELETE FROM users WHERE id != ?`, params: [options.actorUserId] });
+      purgedRows += Math.max(0, summaryBefore.counts.users - 1);
+    }
+  }
+
+  if (options.includeAuditLogs && existingTables.has('audit_logs')) {
+    deleteQueries.push({ sql: `DELETE FROM audit_logs` });
+    purgedRows += summaryBefore.counts.auditLogs;
+  }
 
   await db.exec('BEGIN');
   try {
-    for (const table of BUSINESS_TABLES_DELETE_ORDER) {
-      if (!VALID_IDENTIFIER_RE.test(table)) continue;
-      try {
-        const res = await db.prepare(`DELETE FROM "${table}"`).run();
-        purgedTables += 1;
-        purgedRows += Number(res.changes ?? 0);
-      } catch {
-        // Skip optional/absent tables
-      }
-    }
-
-    // Reset Chart of Accounts ledger balances to 0.00 so Trial Balance starts clean
-    try {
-      await db.prepare(`UPDATE accounting_accounts SET balance = 0`).run();
-    } catch {
-      // ignore
-    }
-
-    if (options.includeUsers) {
-      try {
-        const sessRes = await db
-          .prepare(`DELETE FROM sessions WHERE user_id != ?`)
-          .run(options.actorUserId);
-        purgedRows += Number(sessRes.changes ?? 0);
-        const usrRes = await db
-          .prepare(`DELETE FROM users WHERE id != ?`)
-          .run(options.actorUserId);
-        purgedRows += Number(usrRes.changes ?? 0);
-      } catch {
-        // ignore
-      }
-    }
-
-    if (options.includeAuditLogs) {
-      try {
-        const logRes = await db.prepare(`DELETE FROM audit_logs`).run();
-        purgedRows += Number(logRes.changes ?? 0);
-      } catch {
-        // ignore
-      }
-    }
+    await runBatchedQueries(db, deleteQueries);
 
     if (db.dialect === 'sqlite') {
       for (const table of BUSINESS_TABLES_DELETE_ORDER) {
@@ -427,7 +440,7 @@ export async function purgeWholeDatabase(
     action: 'PURGE_DATABASE',
     module: 'admin',
     entityRef: 'database',
-    details: `Purged entire ERP operational database (${purgedRows} rows cleared across ${purgedTables} tables${
+    details: `Purged entire ERP operational database (${purgedRows} core records cleared across ${purgedTables} tables${
       options.includeAuditLogs ? ', including prior audit logs' : ''
     }${options.includeUsers ? ', including non-current user accounts' : ''}).`,
     changes: [
@@ -460,12 +473,17 @@ export async function restoreDatabaseFromBackup(
   }
 
   const rawTables = backup.tables as Record<string, unknown>;
+  const existingTables = await getExistingTablesSet(db);
   let restoredTables = 0;
   let restoredRows = 0;
 
   // Cache real table columns via PRAGMA table_info so we never construct SQL with unknown column identifiers
   const allowedColsByTable = new Map<string, string[]>();
   for (const table of RESTORABLE_TABLES_INSERT_ORDER) {
+    if (!existingTables.has(table)) {
+      allowedColsByTable.set(table, []);
+      continue;
+    }
     try {
       const cols = (await db.prepare(`PRAGMA table_info("${table}")`).all()) as Array<{ name: string }>;
       allowedColsByTable.set(
@@ -479,23 +497,22 @@ export async function restoreDatabaseFromBackup(
 
   await db.exec('BEGIN');
   try {
-    // First clear existing restorable tables in child-before-parent order
+    const clearQueries: Array<{ sql: string; params?: unknown[] }> = [];
     for (const table of BUSINESS_TABLES_DELETE_ORDER) {
-      if (!VALID_IDENTIFIER_RE.test(table)) continue;
-      try {
-        await db.prepare(`DELETE FROM "${table}"`).run();
-      } catch {
-        // ignore
+      if (VALID_IDENTIFIER_RE.test(table) && existingTables.has(table)) {
+        clearQueries.push({ sql: `DELETE FROM "${table}"` });
       }
     }
 
     const configClearOrder = ['tax_rates', 'currencies', 'fiscal_periods', 'accounting_accounts'];
     for (const cfgTable of configClearOrder) {
-      if (Array.isArray(rawTables[cfgTable])) {
-        await db.prepare(`DELETE FROM "${cfgTable}"`).run();
+      if (Array.isArray(rawTables[cfgTable]) && existingTables.has(cfgTable)) {
+        clearQueries.push({ sql: `DELETE FROM "${cfgTable}"` });
       }
     }
+    await runBatchedQueries(db, clearQueries);
 
+    const insertQueries: Array<{ sql: string; params?: unknown[] }> = [];
     for (const table of RESTORABLE_TABLES_INSERT_ORDER) {
       if (!RESTORABLE_TABLE_SET.has(table)) continue;
       const rows = rawTables[table];
@@ -505,12 +522,12 @@ export async function restoreDatabaseFromBackup(
       if (tableCols.length === 0) continue;
       const colSet = new Set(tableCols);
 
-      if (table === 'system_settings' || table === 'security_policy') {
-        await db.prepare(`DELETE FROM "${table}"`).run();
-      } else if (table === 'modules_config') {
-        await db.prepare(`DELETE FROM "${table}"`).run();
+      if (table === 'system_settings' || table === 'security_policy' || table === 'modules_config') {
+        insertQueries.push({ sql: `DELETE FROM "${table}"` });
       } else if (table === 'integrations_config') {
-        await db.prepare(`DELETE FROM integrations_config WHERE config_key != '_internal_challenge_key'`).run();
+        insertQueries.push({
+          sql: `DELETE FROM integrations_config WHERE config_key != '_internal_challenge_key'`,
+        });
       }
 
       let tableHadInserts = false;
@@ -532,9 +549,10 @@ export async function restoreDatabaseFromBackup(
           return v;
         });
 
-        await db
-          .prepare(`INSERT OR REPLACE INTO "${table}" (${colList}) VALUES (${placeholders})`)
-          .run(...values);
+        insertQueries.push({
+          sql: `INSERT OR REPLACE INTO "${table}" (${colList}) VALUES (${placeholders})`,
+          params: values,
+        });
         restoredRows += 1;
         tableHadInserts = true;
       }
@@ -542,6 +560,7 @@ export async function restoreDatabaseFromBackup(
       if (tableHadInserts) restoredTables += 1;
     }
 
+    await runBatchedQueries(db, insertQueries);
     await db.exec('COMMIT');
   } catch (err) {
     await db.exec('ROLLBACK');
@@ -1209,15 +1228,19 @@ async function downloadNorthwindSqlFromGithub(): Promise<string> {
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), 25_000);
   try {
+    // Use redirect: 'manual' for Cloudflare Workers compatibility and explicitly reject 3xx redirects
     const res = await fetch(targetUrl.toString(), {
       method: 'GET',
-      redirect: 'error',
+      redirect: 'manual',
       signal: controller.signal,
       headers: {
         'User-Agent': 'KSCAT-ERP-Northwind-Loader/1.0',
         Accept: 'text/plain, application/sql',
       },
     });
+    if (res.status >= 300 && res.status < 400) {
+      throw new Error(`Unexpected redirect response (HTTP ${res.status}) from GitHub raw download.`);
+    }
     if (!res.ok) {
       throw new Error(`Failed to download Northwind script from GitHub (HTTP ${res.status}).`);
     }
@@ -1283,18 +1306,21 @@ export async function loadNorthwindSampleDatabase(
     purchaseOrders: 0,
   };
 
+  const existingTables = await getExistingTablesSet(db);
+
   await db.exec('BEGIN');
   try {
     if (replaceExisting) {
+      const clearQueries: Array<{ sql: string }> = [];
       for (const table of BUSINESS_TABLES_DELETE_ORDER) {
-        if (!VALID_IDENTIFIER_RE.test(table)) continue;
-        try {
-          await db.prepare(`DELETE FROM "${table}"`).run();
-        } catch {
-          // ignore
+        if (VALID_IDENTIFIER_RE.test(table) && existingTables.has(table)) {
+          clearQueries.push({ sql: `DELETE FROM "${table}"` });
         }
       }
-      await db.prepare(`UPDATE accounting_accounts SET balance = 0`).run();
+      if (existingTables.has('accounting_accounts')) {
+        clearQueries.push({ sql: `UPDATE accounting_accounts SET balance = 0` });
+      }
+      await runBatchedQueries(db, clearQueries);
     }
 
     const suffix = replaceExisting ? '' : `-${Date.now().toString(36).slice(-4).toUpperCase()}`;
@@ -1307,43 +1333,46 @@ export async function loadNorthwindSampleDatabase(
             { id: 1, companyName: 'Northwind Central Depot', phone: '(503) 555-9831' },
             { id: 2, companyName: 'Northwind Regional Hub', phone: '(503) 555-3199' },
           ];
-    const warehouseIdMap = new Map<number, number>();
-    const insertWh = db.prepare(
-      `INSERT OR IGNORE INTO warehouses (ref, name, location, status) VALUES (?, ?, ?, 'active')`
-    );
-    let defaultWarehouseId = 0;
-
+    const whQueries: Array<{ sql: string; params: unknown[] }> = [];
+    const whRefToShipId = new Map<string, number>();
     for (let idx = 0; idx < shipperList.length; idx++) {
       const sh = shipperList[idx];
-      const ref = `NW-WH-${sh.id ?? idx + 1}${suffix}`;
-      const res = await insertWh.run(ref, sh.companyName, sh.phone || 'Northwind Logistics Network');
-      let whId = Number(res.lastInsertRowid || 0);
-      if (!whId) {
-        const existing = (await db.prepare('SELECT id FROM warehouses WHERE ref = ?').get(ref)) as
-          | { id: number }
-          | undefined;
-        whId = existing?.id ?? 0;
-      }
-      if (whId) {
-        warehouseIdMap.set(sh.id ?? idx + 1, whId);
-        if (!defaultWarehouseId) defaultWarehouseId = whId;
+      const shipKey = sh.id ?? idx + 1;
+      const ref = `NW-WH-${shipKey}${suffix}`;
+      whRefToShipId.set(ref, shipKey);
+      whQueries.push({
+        sql: `INSERT OR IGNORE INTO warehouses (ref, name, location, status) VALUES (?, ?, ?, 'active')`,
+        params: [ref, sh.companyName, sh.phone || 'Northwind Logistics Network'],
+      });
+    }
+    await runBatchedQueries(db, whQueries);
+
+    const whRows = (await db
+      .prepare(`SELECT id, ref FROM warehouses WHERE ref LIKE 'NW-WH-%'`)
+      .all()) as Array<{ id: number; ref: string }>;
+    const warehouseIdMap = new Map<number, number>();
+    let defaultWarehouseId = 0;
+    for (const row of whRows) {
+      const shipKey = whRefToShipId.get(row.ref);
+      if (shipKey !== undefined) {
+        warehouseIdMap.set(shipKey, row.id);
+        if (!defaultWarehouseId) defaultWarehouseId = row.id;
         stats.warehouses += 1;
       }
     }
 
-    // 2. Customers -> third_parties + contacts
-    const customerIdMap = new Map<string, number>();
-    const insertParty = db.prepare(
-      `INSERT OR IGNORE INTO third_parties
-       (ref, name, party_type, email, phone, website, address, city, country, tax_id, payment_terms, credit_limit, status, notes)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?)`
-    );
-    const insertContact = db.prepare(
-      `INSERT INTO contacts (third_party_id, first_name, last_name, job_title, email, phone, is_primary)
-       VALUES (?, ?, ?, ?, ?, ?, 1)`
-    );
+    // 2. Customers & Suppliers -> third_parties + contacts
+    const partyQueries: Array<{ sql: string; params: unknown[] }> = [];
+    const custRefToCode = new Map<string, string>();
+    const custContactsToInsert: Array<{
+      ref: string;
+      first: string;
+      last: string;
+      title: string;
+      email: string;
+      phone: string;
+    }> = [];
 
-    let firstCustomerId = 0;
     for (let idx = 0; idx < ds.customers.length; idx++) {
       const c = ds.customers[idx];
       const code = String(c.id ?? idx + 1)
@@ -1352,100 +1381,112 @@ export async function loadNorthwindSampleDatabase(
       const ref = `NW-CU-${code}${suffix}`;
       const slug = code.toLowerCase() || `cust${idx + 1}`;
       const email = `orders@${slug}.northwind.example`;
-      const res = await insertParty.run(
-        ref,
-        c.companyName,
-        'customer',
-        email,
-        c.phone || '',
-        '',
-        c.address || '',
-        c.city || '',
-        c.country || '',
-        `NW-TAX-${code}`,
-        'Net 30',
-        50000,
-        'Imported from Northwind Traders Customers'
-      );
-      const partyId = Number(res.lastInsertRowid || 0);
-      if (partyId) {
-        customerIdMap.set(String(c.id ?? idx + 1), partyId);
-        if (!firstCustomerId) firstCustomerId = partyId;
-        stats.customers += 1;
-        if (c.contactName) {
-          const parts = c.contactName.trim().split(/\s+/);
-          const first = parts[0] || c.companyName;
-          const last = parts.slice(1).join(' ') || '-';
-          await insertContact.run(
-            partyId,
-            first,
-            last,
-            c.contactTitle || 'Buyer',
-            email,
-            c.phone || ''
-          );
-        }
+      custRefToCode.set(ref, String(c.id ?? idx + 1));
+      partyQueries.push({
+        sql: `INSERT OR IGNORE INTO third_parties
+              (ref, name, party_type, email, phone, website, address, city, country, tax_id, payment_terms, credit_limit, status, notes)
+              VALUES (?, ?, 'customer', ?, ?, '', ?, ?, ?, ?, 'Net 30', 50000, 'active', 'Imported from Northwind Traders Customers')`,
+        params: [ref, c.companyName, email, c.phone || '', c.address || '', c.city || '', c.country || '', `NW-TAX-${code}`],
+      });
+      if (c.contactName) {
+        const parts = c.contactName.trim().split(/\s+/);
+        custContactsToInsert.push({
+          ref,
+          first: parts[0] || c.companyName,
+          last: parts.slice(1).join(' ') || '-',
+          title: c.contactTitle || 'Buyer',
+          email,
+          phone: c.phone || '',
+        });
       }
     }
 
-    // 3. Suppliers -> third_parties + contacts
-    const supplierIdMap = new Map<number, number>();
-    let firstSupplierId = 0;
+    const supRefToNum = new Map<string, number>();
+    const supContactsToInsert: typeof custContactsToInsert = [];
     for (let idx = 0; idx < ds.suppliers.length; idx++) {
       const s = ds.suppliers[idx];
       const supNum = s.id ?? idx + 1;
       const ref = `NW-SU-${supNum}${suffix}`;
       const email = `supply${supNum}@northwind-vendor.example`;
-      const res = await insertParty.run(
-        ref,
-        s.companyName,
-        'supplier',
-        email,
-        s.phone || '',
-        s.homePage || '',
-        s.address || '',
-        s.city || '',
-        s.country || '',
-        `NW-SUP-${supNum}`,
-        'Net 30',
-        75000,
-        'Imported from Northwind Traders Suppliers'
-      );
-      const partyId = Number(res.lastInsertRowid || 0);
-      if (partyId) {
-        supplierIdMap.set(supNum, partyId);
-        if (!firstSupplierId) firstSupplierId = partyId;
-        stats.suppliers += 1;
-        if (s.contactName) {
-          const parts = s.contactName.trim().split(/\s+/);
-          await insertContact.run(
-            partyId,
-            parts[0] || s.companyName,
-            parts.slice(1).join(' ') || '-',
-            s.contactTitle || 'Vendor Representative',
-            email,
-            s.phone || ''
-          );
-        }
+      supRefToNum.set(ref, supNum);
+      partyQueries.push({
+        sql: `INSERT OR IGNORE INTO third_parties
+              (ref, name, party_type, email, phone, website, address, city, country, tax_id, payment_terms, credit_limit, status, notes)
+              VALUES (?, ?, 'supplier', ?, ?, ?, ?, ?, ?, ?, 'Net 30', 75000, 'active', 'Imported from Northwind Traders Suppliers')`,
+        params: [
+          ref,
+          s.companyName,
+          email,
+          s.phone || '',
+          s.homePage || '',
+          s.address || '',
+          s.city || '',
+          s.country || '',
+          `NW-SUP-${supNum}`,
+        ],
+      });
+      if (s.contactName) {
+        const parts = s.contactName.trim().split(/\s+/);
+        supContactsToInsert.push({
+          ref,
+          first: parts[0] || s.companyName,
+          last: parts.slice(1).join(' ') || '-',
+          title: s.contactTitle || 'Vendor Representative',
+          email,
+          phone: s.phone || '',
+        });
+      }
+    }
+    await runBatchedQueries(db, partyQueries);
+
+    const partyRows = (await db
+      .prepare(`SELECT id, ref FROM third_parties WHERE ref LIKE 'NW-%'`)
+      .all()) as Array<{ id: number; ref: string }>;
+    const partyIdByRef = new Map<string, number>();
+    for (const r of partyRows) partyIdByRef.set(r.ref, r.id);
+
+    const customerIdMap = new Map<string, number>();
+    let firstCustomerId = 0;
+    for (const [ref, origCode] of custRefToCode.entries()) {
+      const pid = partyIdByRef.get(ref);
+      if (pid) {
+        customerIdMap.set(origCode, pid);
+        if (!firstCustomerId) firstCustomerId = pid;
+        stats.customers += 1;
       }
     }
 
-    // 4. Products + Stock Levels + Opening Movements
-    const productMap = new Map<number, { erpId: number; ref: string; name: string; price: number }>();
-    const insertProduct = db.prepare(
-      `INSERT OR IGNORE INTO products
-       (ref, name, product_type, category, description, cost_price, sell_price, tax_rate, min_stock, barcode, on_sale, on_purchase)
-       VALUES (?, ?, 'product', ?, ?, ?, ?, 12, ?, ?, 1, 1)`
-    );
-    const insertStockLevel = db.prepare(
-      `INSERT OR REPLACE INTO stock_levels (product_id, warehouse_id, quantity) VALUES (?, ?, ?)`
-    );
-    const insertStockMove = db.prepare(
-      `INSERT INTO stock_movements (product_id, warehouse_id, movement_type, quantity_delta, reason, doc_ref, created_by)
-       VALUES (?, ?, 'in', ?, 'Northwind initial stock balance', ?, ?)`
-    );
+    const supplierIdMap = new Map<number, number>();
+    let firstSupplierId = 0;
+    for (const [ref, supNum] of supRefToNum.entries()) {
+      const pid = partyIdByRef.get(ref);
+      if (pid) {
+        supplierIdMap.set(supNum, pid);
+        if (!firstSupplierId) firstSupplierId = pid;
+        stats.suppliers += 1;
+      }
+    }
 
+    const contactQueries: Array<{ sql: string; params: unknown[] }> = [];
+    for (const ct of [...custContactsToInsert, ...supContactsToInsert]) {
+      const pid = partyIdByRef.get(ct.ref);
+      if (!pid) continue;
+      contactQueries.push({
+        sql: `INSERT INTO contacts (third_party_id, first_name, last_name, job_title, email, phone, is_primary)
+              VALUES (?, ?, ?, ?, ?, ?, 1)`,
+        params: [pid, ct.first, ct.last, ct.title, ct.email, ct.phone],
+      });
+    }
+    await runBatchedQueries(db, contactQueries);
+
+    // 4. Products + Stock Levels + Opening Movements
+    const productQueries: Array<{ sql: string; params: unknown[] }> = [];
+    const prodMetaByRef = new Map<
+      string,
+      { nwId: number; name: string; price: number; stockQty: number }
+    >();
     const whIds = Array.from(warehouseIdMap.values());
+
     for (let idx = 0; idx < ds.products.length; idx++) {
       const p = ds.products[idx];
       const nwId = p.id ?? idx + 1;
@@ -1460,40 +1501,62 @@ export async function loadNorthwindSampleDatabase(
       const minStock = Math.max(5, Math.round(p.reorderLevel ?? 10));
       const barcode = `880${String(nwId).padStart(9, '0')}`;
 
-      const res = await insertProduct.run(
-        ref,
-        p.productName,
-        category,
-        p.quantityPerUnit ? `Packaging: ${p.quantityPerUnit}` : `Northwind ${category}`,
-        costPrice,
-        sellPrice,
-        minStock,
-        barcode
-      );
-      const erpProductId = Number(res.lastInsertRowid || 0);
-      if (erpProductId) {
-        productMap.set(nwId, { erpId: erpProductId, ref, name: p.productName, price: sellPrice });
-        stats.products += 1;
+      prodMetaByRef.set(ref, { nwId, name: p.productName, price: sellPrice, stockQty });
+      productQueries.push({
+        sql: `INSERT OR IGNORE INTO products
+              (ref, name, product_type, category, description, cost_price, sell_price, tax_rate, min_stock, barcode, on_sale, on_purchase)
+              VALUES (?, ?, 'product', ?, ?, ?, ?, 12, ?, ?, 1, 1)`,
+        params: [
+          ref,
+          p.productName,
+          category,
+          p.quantityPerUnit ? `Packaging: ${p.quantityPerUnit}` : `Northwind ${category}`,
+          costPrice,
+          sellPrice,
+          minStock,
+          barcode,
+        ],
+      });
+    }
+    await runBatchedQueries(db, productQueries);
 
-        if (defaultWarehouseId) {
-          const primaryQty = whIds.length > 1 ? Math.ceil(stockQty * 0.7) : stockQty;
-          await insertStockLevel.run(erpProductId, defaultWarehouseId, primaryQty);
-          if (whIds.length > 1 && stockQty - primaryQty > 0) {
-            await insertStockLevel.run(erpProductId, whIds[1], stockQty - primaryQty);
-          }
-          if (stockQty > 0) {
-            await insertStockMove.run(erpProductId, defaultWarehouseId, stockQty, ref, options.actorEmail);
-          }
+    const productRows = (await db
+      .prepare(`SELECT id, ref FROM products WHERE ref LIKE 'NW-PRD-%'`)
+      .all()) as Array<{ id: number; ref: string }>;
+    const productMap = new Map<number, { erpId: number; ref: string; name: string; price: number }>();
+    const stockQueries: Array<{ sql: string; params: unknown[] }> = [];
+
+    for (const r of productRows) {
+      const meta = prodMetaByRef.get(r.ref);
+      if (!meta) continue;
+      productMap.set(meta.nwId, { erpId: r.id, ref: r.ref, name: meta.name, price: meta.price });
+      stats.products += 1;
+
+      if (defaultWarehouseId) {
+        const primaryQty = whIds.length > 1 ? Math.ceil(meta.stockQty * 0.7) : meta.stockQty;
+        stockQueries.push({
+          sql: `INSERT OR REPLACE INTO stock_levels (product_id, warehouse_id, quantity) VALUES (?, ?, ?)`,
+          params: [r.id, defaultWarehouseId, primaryQty],
+        });
+        if (whIds.length > 1 && meta.stockQty - primaryQty > 0) {
+          stockQueries.push({
+            sql: `INSERT OR REPLACE INTO stock_levels (product_id, warehouse_id, quantity) VALUES (?, ?, ?)`,
+            params: [r.id, whIds[1], meta.stockQty - primaryQty],
+          });
+        }
+        if (meta.stockQty > 0) {
+          stockQueries.push({
+            sql: `INSERT INTO stock_movements (product_id, warehouse_id, movement_type, quantity_delta, reason, doc_ref, created_by)
+                  VALUES (?, ?, 'in', ?, 'Northwind initial stock balance', ?, ?)`,
+            params: [r.id, defaultWarehouseId, meta.stockQty, r.ref, options.actorEmail],
+          });
         }
       }
     }
+    await runBatchedQueries(db, stockQueries);
 
     // 5. Employees -> employees
-    const insertEmp = db.prepare(
-      `INSERT OR IGNORE INTO employees
-       (ref, full_name, email, phone, department, job_title, employment_type, hire_date, annual_salary, leave_balance_days, status)
-       VALUES (?, ?, ?, ?, ?, ?, 'Full-Time', ?, ?, 20, 'active')`
-    );
+    const empQueries: Array<{ sql: string; params: unknown[] }> = [];
     for (let idx = 0; idx < ds.employees.length; idx++) {
       const emp = ds.employees[idx];
       const empId = emp.id ?? idx + 1;
@@ -1509,18 +1572,24 @@ export async function loadNorthwindSampleDatabase(
         : /manager/i.test(emp.title || '')
           ? 92000
           : 64000;
-      const res = await insertEmp.run(
-        ref,
-        fullName,
-        email,
-        emp.homePhone || '',
-        dept,
-        emp.title || 'Sales Representative',
-        emp.hireDate || '2023-05-01',
-        salary
-      );
-      if (res.lastInsertRowid) stats.employees += 1;
+      empQueries.push({
+        sql: `INSERT OR IGNORE INTO employees
+              (ref, full_name, email, phone, department, job_title, employment_type, hire_date, annual_salary, leave_balance_days, status)
+              VALUES (?, ?, ?, ?, ?, ?, 'Full-Time', ?, ?, 20, 'active')`,
+        params: [
+          ref,
+          fullName,
+          email,
+          emp.homePhone || '',
+          dept,
+          emp.title || 'Sales Representative',
+          emp.hireDate || '2023-05-01',
+          salary,
+        ],
+      });
     }
+    await runBatchedQueries(db, empQueries);
+    stats.employees = empQueries.length;
 
     // 6. Northwind Orders + Order Details -> sales_orders, shipments, invoices
     const detailsByOrder = new Map<number, typeof ds.orderDetails>();
@@ -1530,25 +1599,22 @@ export async function loadNorthwindSampleDatabase(
       detailsByOrder.set(d.orderId, list);
     }
 
-    const insertSo = db.prepare(
-      `INSERT OR IGNORE INTO sales_orders
-       (ref, third_party_id, proposal_ref, order_date, delivery_date, warehouse_id, incoterm, status, lines_json, subtotal_ht, tax_total, total_ttc, notes, created_by)
-       VALUES (?, ?, '', ?, ?, ?, 'FOB', ?, ?, ?, ?, ?, ?, ?)`
-    );
-    const insertShipment = db.prepare(
-      `INSERT OR IGNORE INTO shipments
-       (ref, sales_order_id, warehouse_id, carrier, tracking_number, ship_date, weight_kg, status, notes)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    );
-    const insertInvoice = db.prepare(
-      `INSERT OR IGNORE INTO invoices
-       (ref, invoice_type, invoice_kind, third_party_id, currency, exchange_rate, source_ref, issue_date, due_date, status, lines_json, subtotal_ht, tax_total, total_ttc, amount_paid, notes, created_by)
-       VALUES (?, 'customer', 'standard', ?, 'USD', 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    );
-
     let totalBilledRevenue = 0;
     let totalCollected = 0;
     let totalReceivables = 0;
+
+    const soQueries: Array<{ sql: string; params: unknown[] }> = [];
+    const pendingShipments: Array<{
+      soRef: string;
+      shpRef: string;
+      whId: number;
+      carrierName: string;
+      tracking: string;
+      shipDate: string;
+      weightKg: number;
+      notes: string;
+    }> = [];
+    const invQueries: Array<{ sql: string; params: unknown[] }> = [];
 
     for (let idx = 0; idx < ds.orders.length; idx++) {
       const ord = ds.orders[idx];
@@ -1605,49 +1671,54 @@ export async function loadNorthwindSampleDatabase(
       const soStatus = isShipped ? 'billed' : idx % 2 === 0 ? 'validated' : 'shipped';
       const soRef = `NW-SO-${ordId}${suffix}`;
 
-      const soRes = await insertSo.run(
-        soRef,
-        partyId,
-        ord.orderDate || '2026-11-01',
-        ord.requiredDate || '2026-11-15',
-        whId,
-        soStatus,
-        JSON.stringify(lines),
-        subtotal,
-        taxTotal,
-        totalTtc,
-        `Northwind Order #${ordId}${ord.shipCity ? ` · Ship to ${ord.shipCity}, ${ord.shipCountry}` : ''}`,
-        options.actorEmail
-      );
+      soQueries.push({
+        sql: `INSERT OR IGNORE INTO sales_orders
+              (ref, third_party_id, proposal_ref, order_date, delivery_date, warehouse_id, incoterm, status, lines_json, subtotal_ht, tax_total, total_ttc, notes, created_by)
+              VALUES (?, ?, '', ?, ?, ?, 'FOB', ?, ?, ?, ?, ?, ?, ?)`,
+        params: [
+          soRef,
+          partyId,
+          ord.orderDate || '1996-07-04',
+          ord.requiredDate || '1996-08-01',
+          whId,
+          soStatus,
+          JSON.stringify(lines),
+          subtotal,
+          taxTotal,
+          totalTtc,
+          `Northwind Order #${ordId}${ord.shipCity ? ` · Ship to ${ord.shipCity}, ${ord.shipCountry}` : ''}`,
+          options.actorEmail,
+        ],
+      });
+      stats.salesOrders += 1;
 
-      const erpSoId = Number(soRes.lastInsertRowid || 0);
-      if (erpSoId) {
-        stats.salesOrders += 1;
+      if (isShipped) {
+        const carrierName =
+          shipperList.find((s) => s.id === ord.shipVia)?.companyName ?? 'Speedy Express Hub';
+        pendingShipments.push({
+          soRef,
+          shpRef: `NW-SHP-${ordId}${suffix}`,
+          whId,
+          carrierName,
+          tracking: `NWTRK-${ordId}`,
+          shipDate: ord.shippedDate || ord.orderDate || '1996-07-16',
+          weightKg: Number(Math.max(5, ord.freight || 24).toFixed(1)),
+          notes: `Dispatched to ${ord.shipName || 'Customer'}`,
+        });
 
-        if (isShipped) {
-          const carrierName =
-            shipperList.find((s) => s.id === ord.shipVia)?.companyName ?? 'Speedy Express Hub';
-          await insertShipment.run(
-            `NW-SHP-${ordId}${suffix}`,
-            erpSoId,
-            whId,
-            carrierName,
-            `NWTRK-${ordId}`,
-            ord.shippedDate || ord.orderDate || '2026-11-05',
-            Number(Math.max(5, ord.freight || 24).toFixed(1)),
-            'delivered',
-            `Dispatched to ${ord.shipName || 'Customer'}`
-          );
-
-          const invRef = `NW-IN-${ordId}${suffix}`;
-          const amountPaid = isPaid ? totalTtc : isPartial ? Number((totalTtc * 0.5).toFixed(2)) : 0;
-          const invStatus = isPaid ? 'paid' : isPartial ? 'partial' : 'validated';
-          const invRes = await insertInvoice.run(
+        const invRef = `NW-IN-${ordId}${suffix}`;
+        const amountPaid = isPaid ? totalTtc : isPartial ? Number((totalTtc * 0.5).toFixed(2)) : 0;
+        const invStatus = isPaid ? 'paid' : isPartial ? 'partial' : 'validated';
+        invQueries.push({
+          sql: `INSERT OR IGNORE INTO invoices
+                (ref, invoice_type, invoice_kind, third_party_id, currency, exchange_rate, source_ref, issue_date, due_date, status, lines_json, subtotal_ht, tax_total, total_ttc, amount_paid, notes, created_by)
+                VALUES (?, 'customer', 'standard', ?, 'USD', 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          params: [
             invRef,
             partyId,
             soRef,
-            ord.shippedDate || ord.orderDate || '2026-11-05',
-            ord.requiredDate || '2026-12-05',
+            ord.shippedDate || ord.orderDate || '1996-07-16',
+            ord.requiredDate || '1996-08-16',
             invStatus,
             JSON.stringify(lines),
             subtotal,
@@ -1655,17 +1726,46 @@ export async function loadNorthwindSampleDatabase(
             totalTtc,
             amountPaid,
             `Northwind Sales Invoice for Order #${ordId}`,
-            options.actorEmail
-          );
-          if (invRes.lastInsertRowid) {
-            stats.invoices += 1;
-            totalBilledRevenue += subtotal;
-            totalCollected += amountPaid;
-            totalReceivables += Number((totalTtc - amountPaid).toFixed(2));
-          }
-        }
+            options.actorEmail,
+          ],
+        });
+        stats.invoices += 1;
+        totalBilledRevenue += subtotal;
+        totalCollected += amountPaid;
+        totalReceivables += Number((totalTtc - amountPaid).toFixed(2));
       }
     }
+
+    await runBatchedQueries(db, soQueries);
+
+    const soRows = (await db
+      .prepare(`SELECT id, ref FROM sales_orders WHERE ref LIKE 'NW-SO-%'`)
+      .all()) as Array<{ id: number; ref: string }>;
+    const soIdByRef = new Map<string, number>();
+    for (const r of soRows) soIdByRef.set(r.ref, r.id);
+
+    const shipmentQueries: Array<{ sql: string; params: unknown[] }> = [];
+    for (const shp of pendingShipments) {
+      const erpSoId = soIdByRef.get(shp.soRef);
+      if (!erpSoId) continue;
+      shipmentQueries.push({
+        sql: `INSERT OR IGNORE INTO shipments
+              (ref, sales_order_id, warehouse_id, carrier, tracking_number, ship_date, weight_kg, status, notes)
+              VALUES (?, ?, ?, ?, ?, ?, ?, 'delivered', ?)`,
+        params: [
+          shp.shpRef,
+          erpSoId,
+          shp.whId,
+          shp.carrierName,
+          shp.tracking,
+          shp.shipDate,
+          shp.weightKg,
+          shp.notes,
+        ],
+      });
+    }
+
+    await runBatchedQueries(db, [...shipmentQueries, ...invQueries]);
 
     // 7. Seed a Northwind Supplier Purchase Order, Treasury Bank Accounts & Ops Records when replacing
     const firstProd = Array.from(productMap.values())[0];

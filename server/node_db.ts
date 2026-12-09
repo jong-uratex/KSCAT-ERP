@@ -46,5 +46,11 @@ export function createNodeSqliteDatabase(): DbClient {
     async exec(sql: string): Promise<void> {
       nodeDb.exec(sql);
     },
+    async batchRun(queries: Array<{ sql: string; params?: unknown[] }>): Promise<void> {
+      for (const q of queries) {
+        const params = (q.params ?? []).map(normalizeParam);
+        nodeDb.prepare(q.sql).run(...params);
+      }
+    },
   };
 }

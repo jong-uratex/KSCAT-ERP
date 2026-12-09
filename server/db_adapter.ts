@@ -13,6 +13,7 @@ export interface DbClient {
   readonly dialect: 'sqlite' | 'd1';
   prepare(sql: string): PreparedStatement;
   exec(sql: string): Promise<void>;
+  batchRun?(queries: Array<{ sql: string; params?: unknown[] }>): Promise<void>;
 }
 
 export interface AppEnv {
@@ -166,6 +167,20 @@ export function createD1DbClient(d1: D1DatabaseLike): DbClient {
       const chunkSize = 40;
       for (let i = 0; i < ddlBatch.length; i += chunkSize) {
         await d1.batch(ddlBatch.slice(i, i + chunkSize));
+      }
+    },
+    async batchRun(queries: Array<{ sql: string; params?: unknown[] }>): Promise<void> {
+      const chunkSize = 150;
+      for (let i = 0; i < queries.length; i += chunkSize) {
+        const chunk = queries.slice(i, i + chunkSize).map((q) => {
+          const params = q.params ?? [];
+          return params.length
+            ? d1.prepare(q.sql).bind(...params.map(normalizeSqlParam))
+            : d1.prepare(q.sql);
+        });
+        if (chunk.length > 0) {
+          await d1.batch(chunk);
+        }
       }
     },
   };
